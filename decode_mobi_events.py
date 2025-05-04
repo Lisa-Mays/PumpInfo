@@ -55,16 +55,33 @@ def decode_header(record):
         "seqNum": seqNum
     }
 
-def decode_lid_basal_rate_change(record):
+# Battery percentage calculation for LID_DAILY_BASAL which seems to report often
+# The app display rounds this down to the nearest 5%.
+# The math in this could absolutely be wrong will have to watch and see
+
+def decode_lid_daily_basal(record):
     hdr = decode_header(record)
+    msb = read_uint8(record, 22)
+    lsb = read_uint8(record, 23)
+    # Calculate the raw value by combining MSB and LSB
+    # still trying to figure this out
+    # raw_battery = (msb << 8) | lsb
+    # still trying to figure this out
+    # exact_battery_percent = round(raw_battery / 4351 * 100, 2)
+    exact_battery_percent = msb / 16 * 100
+    rounded_battery_percent = int(exact_battery_percent // 5 * 5)
+
     return {
         **hdr,
-        "name": "LID_BASAL_RATE_CHANGE",
-        "commandedbasalrate": read_float32(record, 10),
-        "basebasalrate": read_float32(record, 14),
-        "maxbasalrate": read_float32(record, 18),
-        "changetypeRaw": read_uint8(record, 23),
-        "IDP": read_uint16(record, 24)
+        "name": "LID_DAILY_BASAL",
+        "dailyTotalBasal": read_float32(record, 10),
+        "lastBasalRate": read_float32(record, 14),
+        "iob": read_float32(record, 18),
+        "batteryChargePercentMSBRaw": msb,
+        "batteryChargePercentLSBRaw": lsb,
+        "batteryLipoMilliVolts": read_uint16(record, 24),
+        "batteryPercentExact": round(exact_battery_percent, 2),
+        "batteryPercentAppRounded": rounded_battery_percent
     }
 
 def decode_lid_alert_activated(record):
@@ -266,17 +283,16 @@ def decode_lid_carbs_entered(record):
         "carbs": read_float32(record, 10)
     }
 
-def decode_lid_daily_basal(record):
+def decode_lid_basal_rate_change(record):
     hdr = decode_header(record)
     return {
         **hdr,
-        "name": "LID_DAILY_BASAL",
-        "dailyTotalBasal": read_float32(record, 10),
-        "lastBasalRate": read_float32(record, 14),
-        "iob": read_float32(record, 18),
-        "batteryChargePercentMSBRaw": read_uint8(record, 22),
-        "batteryChargePercentLSBRaw": read_uint8(record, 23),
-        "batteryLipoMilliVolts": read_uint16(record, 24)
+        "name": "LID_BASAL_RATE_CHANGE",
+        "commandedbasalrate": read_float32(record, 10),
+        "basebasalrate": read_float32(record, 14),
+        "maxbasalrate": read_float32(record, 18),
+        "changetypeRaw": read_uint8(record, 23),
+        "IDP": read_uint16(record, 24)
     }
 
 def decode_lid_usb_connected(record):
