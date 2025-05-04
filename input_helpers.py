@@ -1,9 +1,7 @@
 import os
 import json
-from datetime import datetime, time, timezone
 from getpass import getpass
-from zoneinfo import ZoneInfo
-from tzlocal import get_localzone_name
+from datetime import datetime, timedelta
 
 CREDS_FILE = "tandem_creds.json"
 
@@ -13,68 +11,46 @@ def prompt_credentials():
     password = getpass("Password: ")
     return {"email": email, "password": password}
 
+def load_creds():
+    if os.path.exists(CREDS_FILE):
+        with open(CREDS_FILE, "r") as f:
+            return json.load(f)
+    return {}
+
+def save_creds(creds):
+    with open(CREDS_FILE, "w") as f:
+        json.dump(creds, f, indent=2)
+
 def parse_date(input_str):
     for fmt in ("%m/%d/%y", "%m/%d/%Y", "%Y-%m-%d"):
         try:
             return datetime.strptime(input_str, fmt).date()
         except ValueError:
             continue
-    raise ValueError("Invalid date format.")
-
-def parse_time(input_str):
-    for fmt in ("%I:%M%p", "%I%p", "%H:%M", "%H"):
-        try:
-            return datetime.strptime(input_str.lower(), fmt).time()
-        except ValueError:
-            continue
-    raise ValueError("Invalid time format.")
+    raise ValueError("Invalid date format. Please use MM/DD/YY or YYYY-MM-DD.")
 
 def prompt_date_range():
-    local_zone = ZoneInfo(get_localzone_name())
+    print("Enter a start and end date (MM/DD/YY or YYYY-MM-DD).")
+    start_input = input("Start Date: ")
+    start_dt = parse_date(start_input)
 
-    start_str = input("Enter START date (e.g. 5/4/25 or 2025-05-04): ").strip()
-    try:
-        start_date = parse_date(start_str)
-    except ValueError:
-        print("Invalid date format.")
-        return prompt_date_range()
-
-    use_time = input("Do you want to enter a specific time range? (y/N): ").strip().lower() == "y"
-    if use_time:
-        try:
-            start_time = parse_time(input("Start time (e.g. 8am or 08:00): ").strip())
-            end_time = parse_time(input("End time (e.g. 4:30pm or 16:30): ").strip())
-        except ValueError:
-            print("Invalid time format.")
-            return prompt_date_range()
-
-        start_dt = datetime.combine(start_date, start_time).replace(tzinfo=local_zone).astimezone(timezone.utc)
-        end_dt = datetime.combine(start_date, end_time).replace(tzinfo=local_zone).astimezone(timezone.utc)
-
+    end_input = input("End Date (or press Enter to use same as start): ").strip()
+    if end_input:
+        end_dt = parse_date(end_input)
     else:
-        end_str = input("Enter END date (e.g. 5/4/25 or 2025-05-04): ").strip()
-        try:
-            end_date = parse_date(end_str)
-        except ValueError:
-            print("Invalid date format.")
-            return prompt_date_range()
+        end_dt = start_dt
 
-        start_dt = datetime.combine(start_date, time(0, 0)).replace(tzinfo=local_zone).astimezone(timezone.utc)
-        end_dt = datetime.combine(end_date, time(23, 59, 59)).replace(tzinfo=local_zone).astimezone(timezone.utc)
+    if start_dt > end_dt:
+        raise ValueError("Start date must be before end date.")
 
-    min_date_str = start_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    max_date_str = end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    padded_start = start_dt - timedelta(days=1)
+    padded_end = end_dt + timedelta(days=2)
+
+    min_date_str = padded_start.strftime("%Y-%m-%d")
+    max_date_str = padded_end.strftime("%Y-%m-%d")
+
+    print(f"\nAdjusted fetch range:")
+    print(f"  From: {min_date_str}")
+    print(f"  To  : {max_date_str}\n")
+
     return min_date_str, max_date_str
-
-def load_creds():
-    if not os.path.exists(CREDS_FILE):
-        return {}
-    try:
-        return json.load(open(CREDS_FILE))
-    except Exception:
-        print("Could not read credentials file.")
-        return {}
-
-def save_creds(data):
-    with open(CREDS_FILE, "w") as f:
-        json.dump(data, f, indent=2)
