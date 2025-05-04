@@ -1,0 +1,7 @@
+.venv
+.vscode
+*.json
+*.zip
+*.bin
+__pycache__
+testfiles/
