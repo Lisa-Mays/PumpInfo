@@ -44,7 +44,7 @@ def prompt_date_range():
         raise ValueError("Start date must be before end date.")
 
     padded_start = start_dt - timedelta(days=1)
-    padded_end = end_dt + timedelta(days=2)
+    padded_end = end_dt + timedelta(days=1)
 
     min_date_str = padded_start.strftime("%Y-%m-%d")
     max_date_str = padded_end.strftime("%Y-%m-%d")
