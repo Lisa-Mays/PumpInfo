@@ -72,15 +72,14 @@ def decode_lid_daily_basal(record):
             return 90   # Confirmed: 90% shown at 5:01 PM with raw = 4058
         elif raw_val >= 4040:
             return 85   # Confirmed: 85% shown at 10:21 PM with raw = 4045
-        # Estimated values assuming ~28mV per 5% drop
         elif raw_val >= 4012:
-            return 80
+            return 80    # Confirmed @ 4011 mV (5/5/25 12:41am)
         elif raw_val >= 3984:
             return 75
         elif raw_val >= 3956:
-            return 70
+            return 70   # Confirmed @ 3955 mV (5/5/25 2:25pm)
         elif raw_val >= 3928:
-            return 65
+            return 65   # Confirmed @ 3928 mV (5/5/25 5:11pm)
         elif raw_val >= 3900:
             return 60
         elif raw_val >= 3872:
