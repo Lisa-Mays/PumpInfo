@@ -20,9 +20,6 @@ EVENT_LEN = 26
 # This appears to be the timestamp baseline used in the data.
 TIMESTAMP_BASE = 1199145600  # This is Jan 1, 2008, in UNIX time
 
-# These functions help interpret values from each 26-byte segment
-# using standard binary unpacking techniques.
-
 def read_uint8(data, offset):
     return struct.unpack_from('>B', data, offset)[0]
 
@@ -55,21 +52,63 @@ def decode_header(record):
         "seqNum": seqNum
     }
 
-# Battery percentage calculation for LID_DAILY_BASAL which seems to report often
-# The app display rounds this down to the nearest 5%.
-# The math in this could absolutely be wrong will have to watch and see
+# Battery percentage calculation for LID_DAILY_BASAL 
+# The logic in this could absolutely be wrong will have to watch and see
+# Collecting data points over the next week to see if this can be fine tuned
 
 def decode_lid_daily_basal(record):
     hdr = decode_header(record)
     msb = read_uint8(record, 22)
     lsb = read_uint8(record, 23)
-    # Calculate the raw value by combining MSB and LSB
-    # still trying to figure this out
-    # raw_battery = (msb << 8) | lsb
-    # still trying to figure this out
-    # exact_battery_percent = round(raw_battery / 4351 * 100, 2)
-    exact_battery_percent = msb / 16 * 100
-    rounded_battery_percent = int(exact_battery_percent // 5 * 5)
+    raw_battery = (msb << 8) | lsb
+
+    def battery_percent_lookup(raw_val):
+        # Confirmed values based on app data from 5/4
+        if raw_val >= 4124:
+            return 100  # Top range, raw seen as high as 4157 (guessing)
+        elif raw_val >= 4096:
+            return 95   # Estimated 28mV below 100%
+        elif raw_val >= 4058:
+            return 90   # Confirmed: 90% shown at 5:01 PM with raw = 4058
+        elif raw_val >= 4040:
+            return 85   # Confirmed: 85% shown at 10:21 PM with raw = 4045
+        # Estimated values assuming ~28mV per 5% drop
+        elif raw_val >= 4012:
+            return 80
+        elif raw_val >= 3984:
+            return 75
+        elif raw_val >= 3956:
+            return 70
+        elif raw_val >= 3928:
+            return 65
+        elif raw_val >= 3900:
+            return 60
+        elif raw_val >= 3872:
+            return 55
+        elif raw_val >= 3844:
+            return 50
+        elif raw_val >= 3816:
+            return 45
+        elif raw_val >= 3788:
+            return 40
+        elif raw_val >= 3760:
+            return 35
+        elif raw_val >= 3732:
+            return 30
+        elif raw_val >= 3704:
+            return 25
+        elif raw_val >= 3676:
+            return 20
+        elif raw_val >= 3648:
+            return 15
+        elif raw_val >= 3620:
+            return 10
+        elif raw_val >= 3592:
+            return 5
+        else:
+            return 0  
+
+    battery_percent_rounded = battery_percent_lookup(raw_battery)
 
     return {
         **hdr,
@@ -80,9 +119,10 @@ def decode_lid_daily_basal(record):
         "batteryChargePercentMSBRaw": msb,
         "batteryChargePercentLSBRaw": lsb,
         "batteryLipoMilliVolts": read_uint16(record, 24),
-        "batteryPercentExact": round(exact_battery_percent, 2),
-        "batteryPercentAppRounded": rounded_battery_percent
+        "batteryRaw": raw_battery,
+        "batteryPercentAppRounded": battery_percent_rounded
     }
+
 
 def decode_lid_alert_activated(record):
     hdr = decode_header(record)
