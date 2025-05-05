@@ -351,6 +351,13 @@ def decode_lid_usb_disconnected(record):
         "negotiatedCurrent": read_float32(record, 10)
     }
 
+def decode_lid_usb_enumerated(record):
+    hdr = decode_header(record)
+    return {
+        "event_id": 67,
+        "timestamp": hdr["timestamp"]
+    }
+
 def decode_generic(record):
     hdr = decode_header(record)
     return {
@@ -382,7 +389,7 @@ DECODER_MAPPING = {
     48: decode_lid_carbs_entered,
     81: decode_lid_daily_basal,
     36: decode_lid_usb_connected,
-    37: decode_lid_usb_disconnected
+    37: decode_lid_usb_disconnected,
 }
 
 def decode_events(data):
