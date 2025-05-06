@@ -8,7 +8,7 @@ import os
 class DashboardApp(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("GlucoseDashboard")
+        self.setWindowTitle("Glucose Dashboard")
         self.resize(1280, 400)
 
         self.settings = QSettings("Hopes", "GlucoseDashboard")
