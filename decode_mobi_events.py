@@ -2,10 +2,6 @@
 DISCLAIMER:
 This tool is for educational and personal health data access only.
 It is not affiliated with or endorsed by Tandem Diabetes Care.
-
-The decoding logic herein is based solely on observation of data produced
-by a Tandem Mobi insulin pump owned by the developer. 
-
 Do not use this tool to make medical decisions. Consult a healthcare provider.
 """
 
