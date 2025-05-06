@@ -36,15 +36,12 @@ class DashboardApp(QWidget):
 
     def init_buttons(self):
         self.get_events_button = QPushButton("Get Events", self)
-        self.get_ul_date_button = QPushButton("Get UL Date", self)
         self.parse_button = QPushButton("Parse", self)
 
         self.get_events_button.clicked.connect(self.handle_get_events)
-        self.get_ul_date_button.clicked.connect(self.handle_get_ul_date)
         self.parse_button.clicked.connect(self.handle_parse)
 
         self.get_events_button.setGeometry(1000, 10, 90, 30)
-        self.get_ul_date_button.setGeometry(1100, 10, 90, 30)
         self.parse_button.setGeometry(1200, 10, 60, 30)
 
     def load_metadata_async(self):
@@ -59,18 +56,6 @@ class DashboardApp(QWidget):
     def handle_get_events(self):
         min_date, max_date = prompt_date_range()
         fetch_pump_events(min_date, max_date, "pump_data.bin")
-
-    def handle_get_ul_date(self):
-        data = fetch_last_upload()
-        print("==== RAW FETCH RESULT ====")
-        print(data)
-
-        self.max_event_timestamp = None
-
-        if isinstance(data, dict):
-            self.max_event_timestamp = data.get("maxDateWithEvents")
-
-        self.update()
 
     def handle_parse(self):
         subprocess.run([sys.executable, "decode_mobi_events.py", "pump_data.bin", "parsed_events.json"])
