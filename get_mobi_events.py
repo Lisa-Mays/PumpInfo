@@ -76,13 +76,13 @@ def ensure_login(sess, creds):
 def fetch_last_upload():
     creds = load_creds()
     if not creds:
-        return None, None
+        return None
 
     sess = requests.Session()
     sess.mount("https://", HTTPAdapter(max_retries=Retry(total=3, backoff_factor=0.5)))
     creds = ensure_login(sess, creds)
     if not creds:
-        return None, None
+        return None
 
     try:
         headers = {
@@ -90,10 +90,12 @@ def fetch_last_upload():
             "Authorization": f"Bearer {creds['access_token']}"
         }
 
+        # ✅ Important: refresh backend state first
         refresh_url = f"{SRC}/api/reports/reportsfacade/eventtypes/{creds['pumperId']}"
         sess.get(refresh_url, headers=headers)
         time.sleep(1)
 
+        # Now fetch the actual metadata
         url = f"{SRC}/api/reports/reportsfacade/{creds['pumperId']}/pumpeventmetadata"
         response = sess.get(url, headers=headers)
         response.raise_for_status()
@@ -101,18 +103,15 @@ def fetch_last_upload():
 
         if not data or "lastUpload" not in data[0]:
             print("No lastUpload timestamp found in response.")
-            return None, None
+            return None
 
-        last_uploaded_at = data[0]["lastUpload"].get("lastUploadedAt")
-        max_date = data[0].get("maxDateWithEvents")
-
-        print("Last uploaded at:", last_uploaded_at)
-        print("Max event timestamp:", max_date)
-
-        return last_uploaded_at, max_date
+        return {
+            "lastUploadedAt": data[0]["lastUpload"]["lastUploadedAt"],
+            "maxDateWithEvents": data[0]["maxDateWithEvents"]
+        }
     except Exception as e:
         print("Failed to retrieve upload metadata:", str(e))
-        return None, None
+        return None
 
 def fetch_pump_events(min_date, max_date, output_path="pump_data.bin"):
     sess = requests.Session()

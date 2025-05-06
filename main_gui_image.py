@@ -5,6 +5,8 @@ from PIL import Image, UnidentifiedImageError
 import subprocess
 import sys
 import os
+import threading
+from datetime import datetime
 from get_mobi_events import fetch_pump_events, fetch_last_upload
 from input_helpers import prompt_date_range
 
@@ -13,15 +15,11 @@ class DashboardApp(QWidget):
         super().__init__()
         self.setWindowTitle("Glucose Dashboard")
         self.resize(1280, 400)
-        self.last_uploaded_at = None
-        self.max_event_timestamp = None
-
-
         self.settings = QSettings("Hopes", "GlucoseDashboard")
         self.restoreGeometry(self.settings.value("geometry", b""))
-
         self.original_image = None
         self.bg_pixmap = None
+        self.max_event_timestamp = None
 
         try:
             if os.path.exists("background.png"):
@@ -30,11 +28,10 @@ class DashboardApp(QWidget):
             self.original_image = None
 
         self.init_buttons()
-
         self.update_timer = QTimer(self)
         self.update_timer.timeout.connect(self.update)
         self.update_timer.start(100)
-
+        QTimer.singleShot(0, self.load_metadata_async)
         self.show()
 
     def init_buttons(self):
@@ -50,16 +47,40 @@ class DashboardApp(QWidget):
         self.get_ul_date_button.setGeometry(1100, 10, 90, 30)
         self.parse_button.setGeometry(1200, 10, 60, 30)
 
+    def load_metadata_async(self):
+        def worker():
+            data = fetch_last_upload()
+            if isinstance(data, dict):
+                self.max_event_timestamp = data.get("maxDateWithEvents")
+            QTimer.singleShot(0, self.update)  # Trigger a repaint on the main thread
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def handle_get_events(self):
         min_date, max_date = prompt_date_range()
         fetch_pump_events(min_date, max_date, "pump_data.bin")
 
     def handle_get_ul_date(self):
-        self.last_uploaded_at, self.max_event_timestamp = fetch_last_upload()
+        data = fetch_last_upload()
+        print("==== RAW FETCH RESULT ====")
+        print(data)
 
+        self.max_event_timestamp = None
+
+        if isinstance(data, dict):
+            self.max_event_timestamp = data.get("maxDateWithEvents")
+
+        self.update()
 
     def handle_parse(self):
         subprocess.run([sys.executable, "decode_mobi_events.py", "pump_data.bin", "parsed_events.json"])
+
+    def format_local_timestamp(self, ts):
+        try:
+            dt = datetime.fromisoformat(ts)
+            return dt.strftime("%m-%d-%Y %I:%M %p")
+        except Exception:
+            return ts or "Unavailable"
 
     def resizeEvent(self, event):
         if self.original_image:
@@ -123,6 +144,16 @@ class DashboardApp(QWidget):
 
         painter.drawText(QRect(padding + 300, h - bottom_height, 300, bottom_height),
                          Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, "Insulin Remaining: 105U")
+
+        painter.setFont(QFont("Helvetica", 12))
+        label_text = "Last Pump Upload: "
+        if self.max_event_timestamp:
+            label_text += self.format_local_timestamp(self.max_event_timestamp)
+        else:
+            label_text += "Fetching..."
+        text_width = 280
+        painter.drawText(QRect(w - text_width - padding, h - bottom_height, text_width, bottom_height),
+                 Qt.AlignRight | Qt.AlignVCenter | Qt.TextWordWrap, label_text)
 
         painter.setFont(QFont("Helvetica", 16))
         graph_x = sidebar_width + (w - sidebar_width) // 2
