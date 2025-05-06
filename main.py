@@ -1,6 +1,6 @@
 import os
 from input_helpers import prompt_date_range
-from mobi_events_fetcher import fetch_pump_events
+from testfiles.mobi_events_fetcher import fetch_pump_events
 import decode_mobi_events
 
 RAW_BIN_PATH = "pump_data.bin"

@@ -1,17 +1,15 @@
-import json
-import requests
 import os
+import json
 import base64
-import hashlib
-import time
 import urllib.parse
-from pathlib import Path
-from getpass import getpass
-from datetime import datetime
-from zoneinfo import ZoneInfo
+import time
 import jwt
+import requests
+import hashlib
 from jwt.algorithms import RSAAlgorithm
-from requests.adapters import HTTPAdapter, Retry
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+from input_helpers import load_creds, save_creds, prompt_credentials
 
 CREDS_FILE = "tandem_creds.json"
 LOGIN = "https://tdcservices.tandemdiabetes.com/accounts/api/login"
@@ -21,39 +19,16 @@ JWKS = "https://tdcservices.tandemdiabetes.com/accounts/api/.well-known/openid-c
 SRC = "https://source.tandemdiabetes.com"
 CID = "0oa27ho9tpZE9Arjy4h7"
 REDIR = "https://sso.tandemdiabetes.com/auth/callback"
-
 HDR = {
     "User-Agent": "Mozilla/5.0",
     "Accept": "application/json"
 }
-
 
 def token_expired(tok: str) -> bool:
     try:
         return jwt.decode(tok, options={"verify_signature": False})["exp"] < time.time() + 60
     except Exception:
         return True
-
-
-def load_creds():
-    if not Path(CREDS_FILE).exists():
-        print(f"Credentials file '{CREDS_FILE}' not found.")
-        return {}
-    with open(CREDS_FILE, "r") as f:
-        return json.load(f)
-
-
-def save_creds(creds):
-    with open(CREDS_FILE, "w") as f:
-        json.dump(creds, f, indent=2)
-
-
-def prompt_credentials():
-    print("Please enter your Tandem login credentials.")
-    email = input("Email: ").strip()
-    password = getpass("Password: ")
-    return {"email": email, "password": password}
-
 
 def ensure_login(sess, creds):
     try:
@@ -93,19 +68,22 @@ def ensure_login(sess, creds):
                    for k in sess.get(JWKS).json()["keys"] if k["kid"] == kid)
         creds["pumperId"] = jwt.decode(creds["id_token"], key=key,
                                        algorithms=["RS256"], audience=CID)["pumperId"]
-        save_creds(creds)
         return creds
     except Exception as e:
         print("Login failed:", str(e))
         return None
 
+def fetch_last_upload():
+    creds = load_creds()
+    if not creds:
+        return None, None
 
-def format_timestamp(ts):
-    dt = datetime.fromisoformat(ts)
-    return dt.strftime("%m-%d-%Y %I:%M %p")
+    sess = requests.Session()
+    sess.mount("https://", HTTPAdapter(max_retries=Retry(total=3, backoff_factor=0.5)))
+    creds = ensure_login(sess, creds)
+    if not creds:
+        return None, None
 
-
-def fetch_last_upload(sess, creds):
     try:
         headers = {
             **HDR,
@@ -115,7 +93,7 @@ def fetch_last_upload(sess, creds):
         refresh_url = f"{SRC}/api/reports/reportsfacade/eventtypes/{creds['pumperId']}"
         sess.get(refresh_url, headers=headers)
         time.sleep(1)
-    
+
         url = f"{SRC}/api/reports/reportsfacade/{creds['pumperId']}/pumpeventmetadata"
         response = sess.get(url, headers=headers)
         response.raise_for_status()
@@ -123,36 +101,58 @@ def fetch_last_upload(sess, creds):
 
         if not data or "lastUpload" not in data[0]:
             print("No lastUpload timestamp found in response.")
-            return None
+            return None, None
 
         last_uploaded_at = data[0]["lastUpload"].get("lastUploadedAt")
         max_date = data[0].get("maxDateWithEvents")
 
-        if last_uploaded_at:
-            print("Last uploaded at:", format_timestamp(last_uploaded_at))
-        if max_date:
-            print("Max event timestamp:", format_timestamp(max_date))
+        print("Last uploaded at:", last_uploaded_at)
+        print("Max event timestamp:", max_date)
 
-        return last_uploaded_at
+        return last_uploaded_at, max_date
     except Exception as e:
         print("Failed to retrieve upload metadata:", str(e))
-        return None
+        return None, None
 
-
-def main():
-    creds = load_creds()
-    if not creds:
-        return
-
+def fetch_pump_events(min_date, max_date, output_path="pump_data.bin"):
     sess = requests.Session()
     sess.mount("https://", HTTPAdapter(max_retries=Retry(total=3, backoff_factor=0.5)))
-
+    creds = load_creds()
     creds = ensure_login(sess, creds)
     if not creds:
-        return
+        return False
 
-    fetch_last_upload(sess, creds)
+    if "deviceId" not in creds:
+        try:
+            meta = sess.get(f"{SRC}/api/reports/reportsfacade/{creds['pumperId']}/pumpeventmetadata",
+                            headers={**HDR, "Authorization": f"Bearer {creds['access_token']}"}).json()
+            creds["deviceId"] = meta[0]["tconnectDeviceId"]
+        except Exception as e:
+            print("Failed to retrieve deviceId:", str(e))
+            return False
 
+    save_creds(creds)
 
-if __name__ == "__main__":
-    main()
+    event_ids = ",".join([
+        "3", "4", "5", "6", "11", "12", "13", "14", "16", "20", "21", "26", "28", "33", "36", "37",
+        "48", "53", "55", "59", "60", "61", "81", "64", "65", "66", "90", "99", "140", "171", "172",
+        "191", "203", "212", "213", "214", "230", "256", "279", "280", "307", "313", "369", "370",
+        "371", "372", "394", "399", "404", "405", "406", "447", "460", "461"
+    ])
+
+    url = (f"{SRC}/api/reports/reportsfacade/pumpevents/{creds['pumperId']}/{creds['deviceId']}"
+           f"?minDate={min_date}&maxDate={max_date}&eventIds={event_ids}")
+
+    try:
+        print(f"Requesting Mobi pump events for {min_date} to {max_date}...")
+        r = sess.get(url, headers={**HDR, "Authorization": f"Bearer {creds['access_token']}"}).text
+        raw_bin = base64.b64decode(r)
+
+        with open(output_path, "wb") as f:
+            f.write(raw_bin)
+
+        print(f"Saved raw binary data to {output_path}")
+        return True
+    except Exception as e:
+        print("Failed to fetch pump events:", str(e))
+        return False
