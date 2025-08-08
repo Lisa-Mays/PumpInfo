@@ -21,7 +21,100 @@ class DiabetesDataManager:
         self.last_bolus_type = None  # Track if it's automatic/override
         self.data_callbacks = []  # List of functions to call when data updates
         
+    def track_pump_upload(self, max_event_timestamp):
+        # Track pump upload patterns in app state
+        if not max_event_timestamp:
+            return
+            
+        state = self.load_app_state()
+        current_time = datetime.now(timezone.utc).isoformat()
+        
+        # Create new upload entry
+        upload_entry = {
+            "check_timestamp": current_time,
+            "max_event_timestamp": max_event_timestamp,
+            "pump_delay_minutes": None
+        }
+        
+        # Calculate delay if possible
+        try:
+            check_time = datetime.fromisoformat(current_time.replace("Z", "+00:00"))
+            event_time = datetime.fromisoformat(max_event_timestamp.replace("Z", "+00:00"))
+            delay_seconds = (check_time - event_time).total_seconds()
+            upload_entry["pump_delay_minutes"] = round(delay_seconds / 60, 1)
+        except:
+            pass  # Delay calculation failed, leave as None
+        
+        # Add to recent uploads list
+        recent_uploads = state["upload_tracking"]["recent_uploads"]
+        
+        # Only add if this is actually new data (different max_event_timestamp)
+        if not recent_uploads or recent_uploads[0].get("max_event_timestamp") != max_event_timestamp:
+            recent_uploads.insert(0, upload_entry)  # Add to front
+            
+            # Keep only last 48 entries
+            if len(recent_uploads) > 48:
+                recent_uploads = recent_uploads[:48]
+            
+            state["upload_tracking"]["recent_uploads"] = recent_uploads
+            self.save_app_state(state)
+            
+            print(f"Tracked pump upload: latest event at {max_event_timestamp}")
+            if upload_entry["pump_delay_minutes"] is not None:
+                print(f"  Upload delay: {upload_entry['pump_delay_minutes']:.1f} minutes")
+    
+    def get_upload_patterns(self):
+        # Get upload pattern analysis
+        state = self.load_app_state()
+        uploads = state["upload_tracking"]["recent_uploads"]
+        
+        if len(uploads) < 2:
+            return {"status": "insufficient_data", "upload_count": len(uploads)}
+        
+        # Calculate time intervals between uploads
+        intervals = []
+        delays = []
+        
+        for i in range(len(uploads) - 1):
+            try:
+                current = datetime.fromisoformat(uploads[i]["check_timestamp"].replace("Z", "+00:00"))
+                previous = datetime.fromisoformat(uploads[i + 1]["check_timestamp"].replace("Z", "+00:00"))
+                interval_minutes = (current - previous).total_seconds() / 60
+                intervals.append(interval_minutes)
+                
+                # Collect delay data
+                if uploads[i]["pump_delay_minutes"] is not None:
+                    delays.append(uploads[i]["pump_delay_minutes"])
+            except:
+                continue
+        
+        # Calculate statistics
+        analysis = {
+            "status": "analyzed",
+            "upload_count": len(uploads),
+            "interval_stats": {},
+            "delay_stats": {}
+        }
+        
+        if intervals:
+            analysis["interval_stats"] = {
+                "average_minutes": round(sum(intervals) / len(intervals), 1),
+                "min_minutes": round(min(intervals), 1),
+                "max_minutes": round(max(intervals), 1)
+            }
+        
+        if delays:
+            analysis["delay_stats"] = {
+                "average_delay_minutes": round(sum(delays) / len(delays), 1),
+                "min_delay_minutes": round(min(delays), 1),
+                "max_delay_minutes": round(max(delays), 1)
+            }
+        
+        return analysis
+        
     def add_data_callback(self, callback):
+        # Add a callback function to be called when data is updated
+        self.data_callbacks.append(callback)
         # Add a callback function to be called when data is updated
         self.data_callbacks.append(callback)
     
@@ -68,38 +161,29 @@ class DiabetesDataManager:
                         print("Data is current, skipping refresh")
                         return
                     
-                    # Otherwise, just pull today's data and merge
-                    today_str = now_utc.date().strftime("%Y-%m-%d")
-                    print(f"Pulling today's data: {today_str}")
-                    ok = fetch_pump_events(today_str, today_str, RAW_BIN_PATH)
+                    # Otherwise, pull yesterday, today, and tomorrow data and merge
+                    today = now_utc.date()
+                    yesterday = today - timedelta(days=1)
+                    tomorrow = today + timedelta(days=1)
+                    start_date = yesterday.strftime("%Y-%m-%d")
+                    end_date = tomorrow.strftime("%Y-%m-%d")
+                    
+                    print(f"Pulling 3-day window: {start_date} to {end_date}")
+                    ok = fetch_pump_events(start_date, end_date, RAW_BIN_PATH)
                     
                     if ok:
                         # Check if the downloaded data is actually new
                         current_file_size = os.path.getsize(RAW_BIN_PATH) if os.path.exists(RAW_BIN_PATH) else 0
-                        
-                        # Check if we have a record of the last download size
-                        last_size_file = "last_download_size.txt"
-                        last_download_size = 0
-                        if os.path.exists(last_size_file):
-                            try:
-                                with open(last_size_file, "r") as f:
-                                    last_download_size = int(f.read().strip())
-                            except:
-                                last_download_size = 0
+                        state = self.load_app_state()
+                        last_download_size = state["download_tracking"]["last_refresh_size"]
                         
                         # If file sizes are identical, likely no new data
                         if current_file_size == last_download_size and current_file_size > 0:
                             print(f"Downloaded file size ({current_file_size} bytes) matches previous download - no new data, skipping merge")
                             return
                         
-                        # Save current file size for next comparison
-                        try:
-                            with open(last_size_file, "w") as f:
-                                f.write(str(current_file_size))
-                        except:
-                            pass  # Not critical if this fails
-                        
                         print(f"New data detected (size: {current_file_size} bytes, previous: {last_download_size} bytes)")
+                        self.update_download_size("last_refresh_size", current_file_size)
                         
                         # Parse and merge with existing data
                         temp_path = "temp_refresh_events.json"
@@ -143,6 +227,8 @@ class DiabetesDataManager:
                 data = fetch_last_upload()
                 if isinstance(data, dict):
                     self.max_event_timestamp = data.get("maxDateWithEvents")
+                    # Track this upload for pattern analysis
+                    self.track_pump_upload(self.max_event_timestamp)
                 
                 # Load updated bolus data
                 self.load_bolus_data()
@@ -258,6 +344,8 @@ class DiabetesDataManager:
         data = fetch_last_upload()
         if isinstance(data, dict):
             self.max_event_timestamp = data.get("maxDateWithEvents")
+            # Track this upload for pattern analysis
+            self.track_pump_upload(self.max_event_timestamp)
 
         self.load_bolus_data()
         self.notify_data_updated()
