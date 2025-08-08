@@ -6,9 +6,14 @@ import subprocess
 import sys
 import os
 import threading
-from datetime import datetime
+import json
+from datetime import datetime, timedelta, timezone
+
 from get_mobi_events import fetch_pump_events, fetch_last_upload
 from input_helpers import prompt_date_range
+
+PARSED_PATH = "parsed_events.json"
+RAW_BIN_PATH = "pump_data.bin"
 
 class DashboardApp(QWidget):
     def __init__(self):
@@ -28,10 +33,18 @@ class DashboardApp(QWidget):
             self.original_image = None
 
         self.init_buttons()
+
+        # UI refresh loop
         self.update_timer = QTimer(self)
         self.update_timer.timeout.connect(self.update)
         self.update_timer.start(100)
+
+        # Kick off metadata fetch for bottom-right label
         QTimer.singleShot(0, self.load_metadata_async)
+
+        # auto-sync last 7 days on app launch
+        QTimer.singleShot(0, lambda: self.auto_sync_last_days(days=7))
+
         self.show()
 
     def init_buttons(self):
@@ -50,15 +63,101 @@ class DashboardApp(QWidget):
             if isinstance(data, dict):
                 self.max_event_timestamp = data.get("maxDateWithEvents")
             QTimer.singleShot(0, self.update)
+        threading.Thread(target=worker, daemon=True).start()
+
+    #  Auto-sync last N days on launch 
+    def auto_sync_last_days(self, days=7):
+        def worker():
+            try:
+                # Compute [start, end] as date strings Tandem expects (YYYY-MM-DD)
+                end_dt = datetime.now(timezone.utc).date()
+                start_dt = end_dt - timedelta(days=days)
+                min_date = start_dt.strftime("%Y-%m-%d")
+                max_date = end_dt.strftime("%Y-%m-%d")
+
+                # If parsed already covers [start,end], skip
+                if self.parsed_has_full_coverage(PARSED_PATH, start_dt, end_dt):
+                    print(f"Parsed data already covers {min_date} .. {max_date}; skipping auto-fetch/parse.")
+                    return
+
+                print(f"Auto-fetching last {days} days: {min_date} .. {max_date}")
+                ok = fetch_pump_events(min_date, max_date, RAW_BIN_PATH)
+                if not ok:
+                    print("Auto-fetch failed; leaving existing parsed data untouched.")
+                    return
+
+                # Parse to JSON
+                print("Auto-parsing freshly downloaded binary events...")
+                subprocess.run(
+                    [sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, PARSED_PATH],
+                    check=False
+                )
+
+                # After parse, refresh the “Last Pump Upload” label if possible
+                data = fetch_last_upload()
+                if isinstance(data, dict):
+                    self.max_event_timestamp = data.get("maxDateWithEvents")
+
+                QTimer.singleShot(0, self.update)
+
+            except Exception as e:
+                print(f"Auto-sync error: {e}")
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def parsed_has_full_coverage(self, path, start_dt, end_dt):
+        """
+        Returns True if 'path' exists and its events' timestamps cover the inclusive range
+        [start_dt, end_dt] (dates in local terms).
+        """
+        try:
+            if not os.path.isfile(path):
+                return False
+
+            with open(path, "r", encoding="utf-8") as f:
+                events = json.load(f)
+            if not isinstance(events, list) or not events:
+                return False
+
+            # Gather min/max dates from timestamps present
+            def to_local_date(ts_str):
+                # decoder writes ISO timestamps in UTC; parse then convert to local date for coverage check
+                dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                # convert to local date for comparison—coverage is by calendar day window
+                return dt.astimezone().date()
+
+            dates = []
+            for ev in events:
+                ts = ev.get("timestamp")
+                if not ts:
+                    continue
+                try:
+                    dates.append(to_local_date(ts))
+                except Exception:
+                    continue
+
+            if not dates:
+                return False
+
+            parsed_min = min(dates)
+            parsed_max = max(dates)
+
+            # We consider it covered if:
+            #  - parsed_min <= start_dt
+            #  - parsed_max >= end_dt
+            return parsed_min <= start_dt and parsed_max >= end_dt
+
+        except Exception:
+            return False
+    # -------------------------------------------------
+
     def handle_get_events(self):
+        # Manual pull via console prompt
         min_date, max_date = prompt_date_range()
-        fetch_pump_events(min_date, max_date, "pump_data.bin")
+        fetch_pump_events(min_date, max_date, RAW_BIN_PATH)
 
     def handle_parse(self):
-        subprocess.run([sys.executable, "decode_mobi_events.py", "pump_data.bin", "parsed_events.json"])
+        subprocess.run([sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, PARSED_PATH])
 
     def format_local_timestamp(self, ts):
         try:
@@ -95,7 +194,6 @@ class DashboardApp(QWidget):
         w1 = metrics.horizontalAdvance(line1)
         w2 = metrics.horizontalAdvance(line2)
 
-        # Top line left-aligned, bottom line centered under it
         x_top = center_x - max(w1, w2) // 2
         x_bottom = center_x - w2 // 2
         half_height = height // 2
@@ -150,17 +248,14 @@ class DashboardApp(QWidget):
         font14 = QFont("Helvetica", 14)
         font18 = QFont("Helvetica", 18)
 
-        # IOB: 1.2U centered in sidebar width
         sidebar_center = sidebar_width // 2
         self.draw_centered_singleline(painter, "IOB: 1.2U", sidebar_center, y_top, top_height, font14)
 
-        # Daily Carbs, Average BG, Arrow
         x = sidebar_width + 20
         x = self.draw_left_text_and_advance(painter, "Daily Carbs: 142g", x, y_top, top_height, font14)
         x = self.draw_left_text_and_advance(painter, "Average BG: 142 mg/dL", x, y_top, top_height, font14)
         self.draw_left_text_and_advance(painter, "↗", x, y_top, top_height, font18)
 
-        # Sidebar
         self.draw_left_aligned_text(painter, "BG: 142 mg/dL", padding, top_height + 40,
                                     sidebar_width - 2 * padding, 30, QFont("Helvetica", 16))
         self.draw_left_aligned_text(painter, "Trend: ↗", padding, top_height + 80,
@@ -170,7 +265,6 @@ class DashboardApp(QWidget):
         self.draw_left_aligned_text(painter, "Last Site Change:\n5/3/25 08:00 AM", padding,
                                     h - bottom_height - 60, sidebar_width - 2 * padding, 40, QFont("Helvetica", 12))
 
-        # Bottom bar
         y_bottom = h - bottom_height
         font_bottom = QFont("Helvetica", 14)
         graph_start_x = sidebar_width + 20
@@ -179,10 +273,8 @@ class DashboardApp(QWidget):
         x = self.draw_left_text_and_advance(painter, "Last Bolus: 1.15U @ 3:45 PM", x, y_bottom, bottom_height, font_bottom)
         self.draw_left_text_and_advance(painter, "Carbs: 32g", x, y_bottom, bottom_height, font_bottom)
 
-        # Insulin Remaining (split 2-line with center)
         self.draw_insulin_two_line(painter, "Insulin Remaining:", "105U", sidebar_width // 2, y_bottom, bottom_height, font_bottom)
 
-        # Bottom right: Upload + Battery
         font_small = QFont("Helvetica", 12)
         label_text = "Last Pump Upload: "
         label_text += self.format_local_timestamp(self.max_event_timestamp) if self.max_event_timestamp else "Fetching..."
@@ -191,7 +283,6 @@ class DashboardApp(QWidget):
         upload_width = self.draw_right_aligned_text(painter, label_text, y_bottom, padding, bottom_height, font_small)
         self.draw_right_aligned_text(painter, battery_text, y_bottom, padding, bottom_height, font_small, right_offset=upload_width + 20)
 
-        # Dexcom Graph Placeholder
         painter.setFont(QFont("Helvetica", 16))
         graph_x = sidebar_width + (w - sidebar_width) // 2
         graph_y = top_height + (h - top_height - bottom_height) // 2
