@@ -5,15 +5,10 @@ from PIL import Image, UnidentifiedImageError
 import subprocess
 import sys
 import os
-import threading
-import json
-from datetime import datetime, timedelta, timezone
 
-from get_mobi_events import fetch_pump_events, fetch_last_upload
+from data_manager import DiabetesDataManager, PARSED_PATH, RAW_BIN_PATH
 from input_helpers import prompt_date_range
-
-PARSED_PATH = "parsed_events.json"
-RAW_BIN_PATH = "pump_data.bin"
+from get_mobi_events import fetch_pump_events
 
 class DashboardApp(QWidget):
     def __init__(self):
@@ -24,7 +19,10 @@ class DashboardApp(QWidget):
         self.restoreGeometry(self.settings.value("geometry", b""))
         self.original_image = None
         self.bg_pixmap = None
-        self.max_event_timestamp = None
+        
+        # Initialize data manager
+        self.data_manager = DiabetesDataManager()
+        self.data_manager.add_data_callback(self.on_data_updated)
 
         try:
             if os.path.exists("background.png"):
@@ -33,17 +31,11 @@ class DashboardApp(QWidget):
             self.original_image = None
 
         self.init_buttons()
-
-        # UI refresh loop
-        self.update_timer = QTimer(self)
-        self.update_timer.timeout.connect(self.update)
-        self.update_timer.start(100)
-
-        # Kick off metadata fetch for bottom-right label
-        QTimer.singleShot(0, self.load_metadata_async)
-
-        # auto-sync last 7 days on app launch
-        QTimer.singleShot(0, lambda: self.auto_sync_last_days(days=7))
+        self.init_timers()
+        
+        # Start data loading
+        QTimer.singleShot(0, self.data_manager.load_metadata_async)
+        QTimer.singleShot(0, lambda: self.data_manager.auto_sync_last_days(days=7))
 
         self.show()
 
@@ -57,99 +49,20 @@ class DashboardApp(QWidget):
         self.get_events_button.setGeometry(1000, 10, 90, 30)
         self.parse_button.setGeometry(1200, 10, 60, 30)
 
-    def load_metadata_async(self):
-        def worker():
-            data = fetch_last_upload()
-            if isinstance(data, dict):
-                self.max_event_timestamp = data.get("maxDateWithEvents")
-            QTimer.singleShot(0, self.update)
-        threading.Thread(target=worker, daemon=True).start()
+    def init_timers(self):
+        # UI refresh loop
+        self.update_timer = QTimer(self)
+        self.update_timer.timeout.connect(self.update)
+        self.update_timer.start(100)
 
-    #  Auto-sync last N days on launch 
-    def auto_sync_last_days(self, days=7):
-        def worker():
-            try:
-                # Compute [start, end] as date strings Tandem expects (YYYY-MM-DD)
-                end_dt = datetime.now(timezone.utc).date()
-                start_dt = end_dt - timedelta(days=days)
-                min_date = start_dt.strftime("%Y-%m-%d")
-                max_date = end_dt.strftime("%Y-%m-%d")
+        # Data refresh timer (every 5 minutes)
+        self.data_refresh_timer = QTimer(self)
+        self.data_refresh_timer.timeout.connect(self.data_manager.refresh_data_async)
+        self.data_refresh_timer.start(5 * 60 * 1000)  # 5 minutes in milliseconds
 
-                # If parsed already covers [start,end], skip
-                if self.parsed_has_full_coverage(PARSED_PATH, start_dt, end_dt):
-                    print(f"Parsed data already covers {min_date} .. {max_date}; skipping auto-fetch/parse.")
-                    return
-
-                print(f"Auto-fetching last {days} days: {min_date} .. {max_date}")
-                ok = fetch_pump_events(min_date, max_date, RAW_BIN_PATH)
-                if not ok:
-                    print("Auto-fetch failed; leaving existing parsed data untouched.")
-                    return
-
-                # Parse to JSON
-                print("Auto-parsing freshly downloaded binary events...")
-                subprocess.run(
-                    [sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, PARSED_PATH],
-                    check=False
-                )
-
-                # After parse, refresh the “Last Pump Upload” label if possible
-                data = fetch_last_upload()
-                if isinstance(data, dict):
-                    self.max_event_timestamp = data.get("maxDateWithEvents")
-
-                QTimer.singleShot(0, self.update)
-
-            except Exception as e:
-                print(f"Auto-sync error: {e}")
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def parsed_has_full_coverage(self, path, start_dt, end_dt):
-        """
-        Returns True if 'path' exists and its events' timestamps cover the inclusive range
-        [start_dt, end_dt] (dates in local terms).
-        """
-        try:
-            if not os.path.isfile(path):
-                return False
-
-            with open(path, "r", encoding="utf-8") as f:
-                events = json.load(f)
-            if not isinstance(events, list) or not events:
-                return False
-
-            # Gather min/max dates from timestamps present
-            def to_local_date(ts_str):
-                # decoder writes ISO timestamps in UTC; parse then convert to local date for coverage check
-                dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                # convert to local date for comparison—coverage is by calendar day window
-                return dt.astimezone().date()
-
-            dates = []
-            for ev in events:
-                ts = ev.get("timestamp")
-                if not ts:
-                    continue
-                try:
-                    dates.append(to_local_date(ts))
-                except Exception:
-                    continue
-
-            if not dates:
-                return False
-
-            parsed_min = min(dates)
-            parsed_max = max(dates)
-
-            # We consider it covered if:
-            #  - parsed_min <= start_dt
-            #  - parsed_max >= end_dt
-            return parsed_min <= start_dt and parsed_max >= end_dt
-
-        except Exception:
-            return False
-    # -------------------------------------------------
+    def on_data_updated(self):
+        # Called when data manager updates data
+        QTimer.singleShot(0, self.update)  # Trigger UI update on main thread
 
     def handle_get_events(self):
         # Manual pull via console prompt
@@ -158,13 +71,8 @@ class DashboardApp(QWidget):
 
     def handle_parse(self):
         subprocess.run([sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, PARSED_PATH])
-
-    def format_local_timestamp(self, ts):
-        try:
-            dt = datetime.fromisoformat(ts)
-            return dt.strftime("%m-%d-%Y %I:%M %p")
-        except Exception:
-            return ts or "Unavailable"
+        # Reload bolus data after parsing
+        self.data_manager.load_bolus_data()
 
     def draw_right_aligned_text(self, painter, text, y, padding, height, font, right_offset=0):
         painter.setFont(font)
@@ -269,15 +177,17 @@ class DashboardApp(QWidget):
         font_bottom = QFont("Helvetica", 14)
         graph_start_x = sidebar_width + 20
 
+        # Display actual bolus data using data manager
         x = graph_start_x
-        x = self.draw_left_text_and_advance(painter, "Last Bolus: 1.15U @ 3:45 PM", x, y_bottom, bottom_height, font_bottom)
-        self.draw_left_text_and_advance(painter, "Carbs: 32g", x, y_bottom, bottom_height, font_bottom)
+        bolus_text, carb_text = self.data_manager.get_bolus_display_text()
+        x = self.draw_left_text_and_advance(painter, bolus_text, x, y_bottom, bottom_height, font_bottom)
+        self.draw_left_text_and_advance(painter, carb_text, x, y_bottom, bottom_height, font_bottom)
 
         self.draw_insulin_two_line(painter, "Insulin Remaining:", "105U", sidebar_width // 2, y_bottom, bottom_height, font_bottom)
 
         font_small = QFont("Helvetica", 12)
         label_text = "Last Pump Upload: "
-        label_text += self.format_local_timestamp(self.max_event_timestamp) if self.max_event_timestamp else "Fetching..."
+        label_text += self.data_manager.format_local_timestamp(self.data_manager.max_event_timestamp) if self.data_manager.max_event_timestamp else "Fetching..."
         battery_text = "Battery: 90%"
 
         upload_width = self.draw_right_aligned_text(painter, label_text, y_bottom, padding, bottom_height, font_small)
