@@ -1,5 +1,4 @@
 # Data manager for parsing and handling pump/CGM data
-
 import os
 import json
 import subprocess
@@ -44,32 +43,111 @@ class DiabetesDataManager:
         threading.Thread(target=worker, daemon=True).start()
 
     def refresh_data_async(self):
-        # Refresh pump data in background thread
+        # Refresh pump data in background thread (smart refresh)
         def worker():
             try:
                 print("Refreshing pump data...")
-                end_dt = datetime.now(timezone.utc).date()
-                start_dt = end_dt - timedelta(days=7)
-                min_date = start_dt.strftime("%Y-%m-%d")
-                max_date = end_dt.strftime("%Y-%m-%d")
-
-                # Fetch and parse new data
-                ok = fetch_pump_events(min_date, max_date, RAW_BIN_PATH)
-                if ok:
+                now_utc = datetime.now(timezone.utc)
+                
+                # Check what data we already have
+                last_entry_time = self.get_last_entry_timestamp(PARSED_PATH)
+                
+                if last_entry_time:
+                    # Convert last entry time to UTC for comparison
+                    if last_entry_time.tzinfo is None:
+                        last_entry_utc = last_entry_time.replace(tzinfo=timezone.utc)
+                    else:
+                        last_entry_utc = last_entry_time.astimezone(timezone.utc)
+                    
+                    time_since_last = (now_utc - last_entry_utc).total_seconds() / 60  # minutes
+                    
+                    print(f"Time since last entry: {time_since_last:.1f} minutes")
+                    
+                    # If data is recent (< 30 minutes), skip refresh
+                    if time_since_last <= 30:
+                        print("Data is current, skipping refresh")
+                        return
+                    
+                    # Otherwise, just pull today's data and merge
+                    today_str = now_utc.date().strftime("%Y-%m-%d")
+                    print(f"Pulling today's data: {today_str}")
+                    ok = fetch_pump_events(today_str, today_str, RAW_BIN_PATH)
+                    
+                    if ok:
+                        # Check if the downloaded data is actually new
+                        current_file_size = os.path.getsize(RAW_BIN_PATH) if os.path.exists(RAW_BIN_PATH) else 0
+                        
+                        # Check if we have a record of the last download size
+                        last_size_file = "last_download_size.txt"
+                        last_download_size = 0
+                        if os.path.exists(last_size_file):
+                            try:
+                                with open(last_size_file, "r") as f:
+                                    last_download_size = int(f.read().strip())
+                            except:
+                                last_download_size = 0
+                        
+                        # If file sizes are identical, likely no new data
+                        if current_file_size == last_download_size and current_file_size > 0:
+                            print(f"Downloaded file size ({current_file_size} bytes) matches previous download - no new data, skipping merge")
+                            return
+                        
+                        # Save current file size for next comparison
+                        try:
+                            with open(last_size_file, "w") as f:
+                                f.write(str(current_file_size))
+                        except:
+                            pass  # Not critical if this fails
+                        
+                        print(f"New data detected (size: {current_file_size} bytes, previous: {last_download_size} bytes)")
+                        
+                        # Parse and merge with existing data
+                        temp_path = "temp_refresh_events.json"
+                        subprocess.run(
+                            [sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, temp_path],
+                            check=False
+                        )
+                        
+                        # Merge today's data with existing data
+                        if self.merge_event_data(PARSED_PATH, temp_path):
+                            print("Successfully merged refreshed data")
+                            if os.path.exists(temp_path):
+                                os.remove(temp_path)
+                        else:
+                            print("Merge failed during refresh")
+                            if os.path.exists(temp_path):
+                                os.remove(temp_path)
+                            return
+                    else:
+                        print("Failed to fetch today's data during refresh")
+                        return
+                else:
+                    # No existing data, do a full 7-day download
+                    print("No existing data found, doing full refresh")
+                    end_dt = now_utc.date()
+                    start_dt = end_dt - timedelta(days=7)
+                    min_date = start_dt.strftime("%Y-%m-%d")
+                    max_date = end_dt.strftime("%Y-%m-%d")
+                    
+                    ok = fetch_pump_events(min_date, max_date, RAW_BIN_PATH)
+                    if not ok:
+                        print("Full refresh failed")
+                        return
+                    
                     subprocess.run(
                         [sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, PARSED_PATH],
                         check=False
                     )
-                    
-                    # Update metadata
-                    data = fetch_last_upload()
-                    if isinstance(data, dict):
-                        self.max_event_timestamp = data.get("maxDateWithEvents")
-                    
-                    # Load updated bolus data
-                    self.load_bolus_data()
-                    self.notify_data_updated()
-                    print("Data refresh complete")
+
+                # Update metadata and bolus data
+                data = fetch_last_upload()
+                if isinstance(data, dict):
+                    self.max_event_timestamp = data.get("maxDateWithEvents")
+                
+                # Load updated bolus data
+                self.load_bolus_data()
+                self.notify_data_updated()
+                print("Data refresh complete")
                 
             except Exception as e:
                 print(f"Data refresh error: {e}")
@@ -77,48 +155,207 @@ class DiabetesDataManager:
         threading.Thread(target=worker, daemon=True).start()
 
     def auto_sync_last_days(self, days=7):
-        # Auto-sync data on startup
+        # Auto-sync data on startup with smart refresh
         def worker():
             try:
-                end_dt = datetime.now(timezone.utc).date()
+                now_utc = datetime.now(timezone.utc)
+                end_dt = now_utc.date()
                 start_dt = end_dt - timedelta(days=days)
-                min_date = start_dt.strftime("%Y-%m-%d")
-                max_date = end_dt.strftime("%Y-%m-%d")
+                
+                # Check what data we already have
+                last_entry_time = self.get_last_entry_timestamp(PARSED_PATH)
+                
+                if last_entry_time:
+                    # Convert last entry time to UTC for comparison
+                    if last_entry_time.tzinfo is None:
+                        last_entry_utc = last_entry_time.replace(tzinfo=timezone.utc)
+                    else:
+                        last_entry_utc = last_entry_time.astimezone(timezone.utc)
+                    
+                    time_since_last = (now_utc - last_entry_utc).total_seconds() / 60  # minutes
+                    
+                    print(f"Last entry: {last_entry_time.strftime('%Y-%m-%d %H:%M:%S')}")
+                    print(f"Time since last entry: {time_since_last:.1f} minutes")
+                    
+                    # If last entry is very recent (within 5 minutes), check if we have good coverage
+                    if time_since_last <= 5:
+                        if self.parsed_has_full_coverage(PARSED_PATH, start_dt, end_dt):
+                            print(f"Data is current ({time_since_last:.1f}m old) and covers last {days} days; skipping fetch.")
+                            self.load_bolus_data()
+                            self.notify_data_updated()
+                            return
+                    
+                    # If last entry is older than 5 minutes, pull today's data
+                    if time_since_last > 5:
+                        print(f"Data is stale ({time_since_last:.1f}m old), fetching today's data...")
+                        today_str = end_dt.strftime("%Y-%m-%d")
+                        ok = fetch_pump_events(today_str, today_str, RAW_BIN_PATH)
+                        
+                        if ok:
+                            # Parse and merge with existing data
+                            temp_path = "temp_today_events.json"
+                            subprocess.run(
+                                [sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, temp_path],
+                                check=False
+                            )
+                            
+                            # Merge today's data with existing data
+                            if self.merge_event_data(PARSED_PATH, temp_path):
+                                print("Successfully merged today's data with existing events")
+                                if os.path.exists(temp_path):
+                                    os.remove(temp_path)
+                            else:
+                                # If merge fails, fall back to full sync
+                                print("Merge failed, performing full sync...")
+                                self.full_sync(start_dt, end_dt)
+                                return
+                        else:
+                            print("Failed to fetch today's data, using existing data")
+                        
+                        # Update metadata and bolus data
+                        data = fetch_last_upload()
+                        if isinstance(data, dict):
+                            self.max_event_timestamp = data.get("maxDateWithEvents")
+                        
+                        self.load_bolus_data()
+                        self.notify_data_updated()
+                        return
 
-                # Check if we already have coverage
-                if self.parsed_has_full_coverage(PARSED_PATH, start_dt, end_dt):
-                    print(f"Parsed data already covers {min_date} .. {max_date}; skipping auto-fetch/parse.")
-                    self.load_bolus_data()
-                    self.notify_data_updated()
-                    return
-
-                print(f"Auto-fetching last {days} days: {min_date} .. {max_date}")
-                ok = fetch_pump_events(min_date, max_date, RAW_BIN_PATH)
-                if not ok:
-                    print("Auto-fetch failed; leaving existing parsed data untouched.")
-                    return
-
-                print("Auto-parsing freshly downloaded binary events...")
-                subprocess.run(
-                    [sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, PARSED_PATH],
-                    check=False
-                )
-
-                # Update metadata and bolus data
-                data = fetch_last_upload()
-                if isinstance(data, dict):
-                    self.max_event_timestamp = data.get("maxDateWithEvents")
-
-                self.load_bolus_data()
-                self.notify_data_updated()
+                # No existing data or data doesn't have good coverage - do full sync
+                print(f"Performing full sync for last {days} days...")
+                self.full_sync(start_dt, end_dt)
 
             except Exception as e:
                 print(f"Auto-sync error: {e}")
+                # Fall back to full sync on error
+                try:
+                    end_dt = datetime.now(timezone.utc).date()
+                    start_dt = end_dt - timedelta(days=days)
+                    self.full_sync(start_dt, end_dt)
+                except:
+                    pass
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def full_sync(self, start_dt, end_dt):
+        # Perform a full sync for the specified date range
+        min_date = start_dt.strftime("%Y-%m-%d")
+        max_date = end_dt.strftime("%Y-%m-%d")
+        
+        print(f"Full sync: {min_date} to {max_date}")
+        ok = fetch_pump_events(min_date, max_date, RAW_BIN_PATH)
+        if not ok:
+            print("Full sync failed")
+            return
+
+        print("Parsing downloaded events...")
+        subprocess.run(
+            [sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, PARSED_PATH],
+            check=False
+        )
+
+        # Update metadata and bolus data
+        data = fetch_last_upload()
+        if isinstance(data, dict):
+            self.max_event_timestamp = data.get("maxDateWithEvents")
+
+        self.load_bolus_data()
+        self.notify_data_updated()
+
+    def get_last_entry_timestamp(self, path):
+        # Get the timestamp of the most recent entry in the parsed events file
+        try:
+            if not os.path.isfile(path):
+                return None
+
+            with open(path, "r", encoding="utf-8") as f:
+                events = json.load(f)
+            
+            if not isinstance(events, list) or not events:
+                return None
+
+            # Find the most recent timestamp
+            latest_timestamp = None
+            for event in events:
+                ts_str = event.get("timestamp")
+                if not ts_str:
+                    continue
+                try:
+                    ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                    if latest_timestamp is None or ts > latest_timestamp:
+                        latest_timestamp = ts
+                except:
+                    continue
+
+            return latest_timestamp
+
+        except Exception as e:
+            print(f"Error getting last entry timestamp: {e}")
+            return None
+
+    def merge_event_data(self, existing_path, new_path):
+        # Merge new event data with existing data, removing duplicates
+        try:
+            existing_events = []
+            new_events = []
+
+            # Load existing events
+            if os.path.isfile(existing_path):
+                with open(existing_path, "r", encoding="utf-8") as f:
+                    existing_data = json.load(f)
+                    if isinstance(existing_data, list):
+                        existing_events = existing_data
+
+            # Load new events
+            if os.path.isfile(new_path):
+                with open(new_path, "r", encoding="utf-8") as f:
+                    new_data = json.load(f)
+                    if isinstance(new_data, list):
+                        new_events = new_data
+
+            if not new_events:
+                print("No new events to merge")
+                return True
+
+            # Create a set of existing event identifiers for deduplication
+            existing_ids = set()
+            for event in existing_events:
+                # Use timestamp + event_id + seqNum as unique identifier
+                event_id = (
+                    event.get("timestamp", ""),
+                    event.get("event_id", ""),
+                    event.get("seqNum", "")
+                )
+                existing_ids.add(event_id)
+
+            # Add new events that aren't duplicates
+            added_count = 0
+            for event in new_events:
+                event_id = (
+                    event.get("timestamp", ""),
+                    event.get("event_id", ""),
+                    event.get("seqNum", "")
+                )
+                if event_id not in existing_ids:
+                    existing_events.append(event)
+                    added_count += 1
+
+            # Sort by timestamp
+            existing_events.sort(key=lambda x: x.get("timestamp", ""))
+
+            # Write back to existing file
+            with open(existing_path, "w", encoding="utf-8") as f:
+                json.dump(existing_events, f, indent=2)
+
+            print(f"Merged {added_count} new events into existing data")
+            return True
+
+        except Exception as e:
+            print(f"Error merging event data: {e}")
+            return False
+
     def load_bolus_data(self):
-        # Load the most recent bolus data from parsed events 
+        # Load the most recent bolus data from parsed events
         try:
             if not os.path.exists(PARSED_PATH):
                 print("No parsed events file found")
@@ -148,11 +385,11 @@ class DiabetesDataManager:
                 if event_name in ["LID_BOLUS_COMPLETED", "LID_BOLEX_COMPLETED"]:
                     if last_bolus is None:  # This is the most recent bolus
                         completion_status = event.get("completionstatus", 0)
-                        # Accept both 0 (successful) and 3 (which appears to be another success status)
+                        # Accept completion status 3 (normal) and 0 (potentially overridden)
                         if completion_status in [0, 3]:
                             last_bolus = event
                             
-                            # Determine bolus type based on event name and completion status
+                            # Determine bolus type based on completion status and delivery
                             if event_name == "LID_BOLEX_COMPLETED":
                                 # Check if this is a completed extended bolus vs canceled
                                 if event.get("insulindelivered", 0) > 0:
@@ -161,9 +398,19 @@ class DiabetesDataManager:
                                     # This was a canceled extended bolus, look for the regular bolus
                                     continue
                             
-                            # Look for corresponding activation event and BG reading to determine context
+                            # Check for override indicators
+                            insulin_delivered = event.get("insulindelivered", 0)
+                            insulin_requested = event.get("insulinrequested", 0)
+                            
+                            # Override detection: completion status 0 OR significant delivery vs request mismatch
+                            if completion_status == 0:
+                                bolus_type = "override"
+                            elif insulin_requested > 0 and abs(insulin_delivered - insulin_requested) > 0.1:
+                                # Significant difference between requested and delivered
+                                bolus_type = "override"
+                            # Look for corresponding activation event and BG reading for additional context
                             bolus_id = event.get("bolusid")
-                            if bolus_id is not None:
+                            if bolus_id is not None and bolus_type == "manual":
                                 bg_reading_before = None
                                 activation_event = None
                                 
@@ -186,33 +433,75 @@ class DiabetesDataManager:
                                         check_event.get("bolusid") == bolus_id):
                                         activation_event = check_event
                                 
-                                # Determine if this might be an automatic correction
+                                # Determine if this might be an automatic correction or override
                                 if bg_reading_before and activation_event:
                                     bg_value = bg_reading_before.get("BG", 0)
                                     target_bg = bg_reading_before.get("targetbg", 120)
+                                    selected_iob = activation_event.get("selectediob", 1)
                                     
+                                    # Check for override: selectediob = 0 typically indicates override
+                                    if selected_iob == 0:
+                                        bolus_type = "override"
                                     # If BG is significantly above target and there are no carbs, 
                                     # this might be a correction bolus
-                                    if bg_value > target_bg + 50:  # Significantly high BG
+                                    elif bg_value > target_bg + 50:  # Significantly high BG
                                         # Check if there are carbs at the same timestamp
                                         has_carbs = any(
                                             e.get("name") == "LID_CARBS_ENTERED" and 
-                                            e.get("timestamp") == event.get("timestamp")
-                                            for e in sorted_events
+                                            abs((datetime.fromisoformat(e.get("timestamp", "").replace("Z", "+00:00")) - 
+                                                datetime.fromisoformat(event.get("timestamp", "").replace("Z", "+00:00"))).total_seconds()) <= 300
+                                            for e in sorted_events if e.get("timestamp")
                                         )
                                         if not has_carbs:
                                             bolus_type = "correction"
 
-            # Look for carb entries with the same timestamp as the bolus (only for manual boluses)
+            # Look for carb entries with the same bolus ID or matching timestamps
             if last_bolus is not None and bolus_type == "manual":
+                bolus_id = last_bolus.get("bolusid")
                 bolus_timestamp = last_bolus.get("timestamp", "")
                 
-                # Look for carbs with the exact same timestamp
+                # First try: Look for carbs with the exact same timestamp as the bolus
                 for event in sorted_events:
                     if (event.get("name") == "LID_CARBS_ENTERED" and 
                         event.get("timestamp") == bolus_timestamp):
                         last_carbs = event
                         break
+                
+                # Second try: Look for carbs entered near the bolus activation time (not completion)
+                if last_carbs is None and bolus_id is not None:
+                    # Find the activation time for this bolus
+                    activation_timestamp = None
+                    for event in sorted_events:
+                        if (event.get("name") in ["LID_BOLUS_ACTIVATED", "LID_BOLEX_ACTIVATED"] and 
+                            event.get("bolusid") == bolus_id):
+                            activation_timestamp = event.get("timestamp")
+                            break
+                    
+                    # Look for carbs with the same timestamp as activation
+                    if activation_timestamp:
+                        for event in sorted_events:
+                            if (event.get("name") == "LID_CARBS_ENTERED" and 
+                                event.get("timestamp") == activation_timestamp):
+                                last_carbs = event
+                                break
+                    
+                    # Third try: Look for carbs within a few minutes before activation
+                    if last_carbs is None and activation_timestamp:
+                        try:
+                            activation_time = datetime.fromisoformat(activation_timestamp.replace("Z", "+00:00"))
+                            for event in sorted_events:
+                                if event.get("name") == "LID_CARBS_ENTERED":
+                                    try:
+                                        carb_time = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+                                        time_diff = (activation_time - carb_time).total_seconds()
+                                        # Carbs entered up to 2 minutes before bolus activation
+                                        if 0 <= time_diff <= 120:  # 0 to 2 minutes before
+                                            last_carbs = event
+                                            break
+                                    except:
+                                        continue
+                        except:
+                            pass
 
             # Update the instance data
             if last_bolus:
@@ -245,7 +534,52 @@ class DiabetesDataManager:
             print(f"Error loading bolus data: {e}")
             self._reset_bolus_data()
 
-    def _reset_bolus_data(self):
+    def load_charge_data(self):
+        # Load the most recent charging session data from parsed events
+        try:
+            if not os.path.exists(PARSED_PATH):
+                print("No parsed events file found for charge data")
+                self.last_charge_time = None
+                return
+
+            with open(PARSED_PATH, "r", encoding="utf-8") as f:
+                events = json.load(f)
+
+            if not isinstance(events, list):
+                print("Invalid events data format for charge data")
+                self.last_charge_time = None
+                return
+
+            # Sort events by timestamp (most recent first)
+            sorted_events = sorted(events, key=lambda x: x.get("timestamp", ""), reverse=True)
+            
+            # Find the most recent USB disconnect (end of charging session)
+            last_disconnect = None
+            
+            for event in sorted_events:
+                event_name = event.get("name", "")
+                
+                if event_name == "LID_USB_DISCONNECTED":
+                    last_disconnect = event
+                    break
+            
+            # Update the charge time
+            if last_disconnect:
+                timestamp = last_disconnect.get("timestamp", "")
+                try:
+                    dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                    self.last_charge_time = dt.astimezone()
+                    print(f"Loaded charge data: Last charged {self.last_charge_time.strftime('%Y-%m-%d %I:%M %p')}")
+                except Exception as e:
+                    print(f"Error parsing charge timestamp: {e}")
+                    self.last_charge_time = None
+            else:
+                print("No recent charging sessions found in data")
+                self.last_charge_time = None
+
+        except Exception as e:
+            print(f"Error loading charge data: {e}")
+            self.last_charge_time = None
         # Reset bolus data to None values
         self.last_bolus_amount = None
         self.last_bolus_time = None
