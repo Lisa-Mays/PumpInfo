@@ -66,9 +66,9 @@ def decode_lid_daily_basal(record):
             return 95   # Estimated 28mV below 100%
         elif raw_val >= 4058:
             return 90   # Confirmed: 90% shown at 5:01 PM with raw = 4058
-        elif raw_val >= 4040:
-            return 85   # Confirmed: 85% shown at 10:21 PM with raw = 4045
-        elif raw_val >= 4012:
+        elif raw_val >= 4039:
+            return 85   # Confirmed: 85% shown at 10:21 PM with raw = 4045 and 8/9 raw 4039
+        elif raw_val >= 4011:
             return 80    # Confirmed @ 4011 mV (5/5/25 12:41am)
         elif raw_val >= 3984:
             return 75
