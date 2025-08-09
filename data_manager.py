@@ -20,6 +20,8 @@ class DiabetesDataManager:
         self.last_bolus_time = None
         self.last_bolus_carbs = None
         self.last_bolus_type = None  # Track if it's automatic/override
+        self.last_charge_time = None
+        self.battery_percent = None
         self.data_callbacks = []  # List of functions to call when data updates
 
     def track_pump_upload(self, max_event_timestamp):
@@ -211,10 +213,6 @@ class DiabetesDataManager:
                         print(
                             f"New data detected (size: {current_file_size} bytes, previous: {last_download_size} bytes)"
                         )
-                        self.update_download_size(
-                            "last_refresh_size", current_file_size
-                        )
-
                         # Parse and merge with existing data
                         temp_path = "temp_refresh_events.json"
                         subprocess.run(
@@ -517,6 +515,15 @@ class DiabetesDataManager:
             sorted_events = sorted(
                 events, key=lambda x: x.get("timestamp", ""), reverse=True
             )
+
+            # --- Battery percent extraction ---
+            battery_event = next(
+                (e for e in sorted_events if "batteryPercentAppRounded" in e), None
+            )
+            if battery_event:
+                self.battery_percent = battery_event.get("batteryPercentAppRounded")
+            else:
+                self.battery_percent = None
 
             # Find the most recent completed bolus
             last_bolus = None

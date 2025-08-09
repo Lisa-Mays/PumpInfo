@@ -168,8 +168,22 @@ class DashboardApp(QWidget):
                                     sidebar_width - 2 * padding, 30, QFont("Helvetica", 16))
         self.draw_left_aligned_text(painter, "Trend: ↗", padding, top_height + 80,
                                     sidebar_width - 2 * padding, 40, QFont("Helvetica", 20))
-        self.draw_left_aligned_text(painter, "Last Charged:\n5/4/25 10:22 PM", padding,
-                                    h - bottom_height - 110, sidebar_width - 2 * padding, 40, QFont("Helvetica", 12))
+
+        last_charge_str = (
+            self.data_manager.last_charge_time.strftime("%m/%d/%y %I:%M %p")
+            if self.data_manager.last_charge_time
+            else "Unknown"
+        )
+        self.draw_left_aligned_text(
+            painter,
+            f"Last Charged:\n{last_charge_str}",
+            padding,
+            h - bottom_height - 110,
+            sidebar_width - 2 * padding,
+            40,
+            QFont("Helvetica", 12),
+        )
+
         self.draw_left_aligned_text(painter, "Last Site Change:\n5/3/25 08:00 AM", padding,
                                     h - bottom_height - 60, sidebar_width - 2 * padding, 40, QFont("Helvetica", 12))
 
@@ -188,7 +202,11 @@ class DashboardApp(QWidget):
         font_small = QFont("Helvetica", 12)
         label_text = "Last Pump Upload: "
         label_text += self.data_manager.format_local_timestamp(self.data_manager.max_event_timestamp) if self.data_manager.max_event_timestamp else "Fetching..."
-        battery_text = "Battery: 90%"
+        battery_text = (
+            f"Pump Battery: {self.data_manager.battery_percent}%"
+            if self.data_manager.battery_percent is not None
+            else "Battery: Unknown"
+        )
 
         upload_width = self.draw_right_aligned_text(painter, label_text, y_bottom, padding, bottom_height, font_small)
         self.draw_right_aligned_text(painter, battery_text, y_bottom, padding, bottom_height, font_small, right_offset=upload_width + 20)
