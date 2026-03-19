@@ -32,6 +32,8 @@ decode_time*.py
 dashboard/node_modules/
 dashboard/dist/
 dashboard/src-tauri/target/
+dashboard/src-tauri/binaries/pumpdash-backend*
+!dashboard/src-tauri/binaries/.gitkeep
 
 # Dashboard Python backend
 dashboard/backend/venv/
