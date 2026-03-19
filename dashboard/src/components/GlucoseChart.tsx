@@ -69,13 +69,13 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
     color: getGlucoseColor(r.value),
   }));
 
-  const values = data.map(d => d.value);
+
   const minVal = 50;
   const maxVal = 200;
   const tickGap = timeRange <= 3 ? 60 : timeRange <= 6 ? 80 : timeRange <= 12 ? 100 : 120;
   const axisColor = theme.vars['--text-muted'] || '#475569';
   const refHighColor = (theme.vars['--glucose-high'] || '#f97316') + '80';
-  const refUrgentColor = (theme.vars['--glucose-urgent'] || '#ef4444') + '60';
+
 
   return (
     <div className="flex flex-col h-full">

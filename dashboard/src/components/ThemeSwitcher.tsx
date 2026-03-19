@@ -3,7 +3,6 @@ import { THEMES, THEME_ORDER } from '../themes/definitions';
 
 export function ThemeSwitcher() {
   const { themeId, setTheme } = useTheme();
-  const current = THEMES[themeId];
 
   return (
     <select
