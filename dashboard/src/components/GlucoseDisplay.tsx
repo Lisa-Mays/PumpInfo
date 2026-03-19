@@ -3,6 +3,8 @@ import type { GlucoseReading } from '../types/glucose';
 import { getGlucoseColor, getTrendColor, getTimeSinceWithClock } from '../utils/glucose';
 import { useTheme } from '../themes/ThemeContext';
 
+const STALE_COLOR = '#a855f7'; // purple for stale data
+
 interface Props {
   reading: GlucoseReading | null;
   status: 'connected' | 'connecting' | 'error' | 'disconnected';
@@ -25,7 +27,7 @@ export function GlucoseDisplay({ reading, status }: Props) {
     );
   }
 
-  if (status === 'connecting') {
+  if (status === 'connecting' && !reading) {
     return (
       <div className="flex flex-col items-center justify-center">
         <div className="w-6 h-6 border-2 border-t-transparent rounded-full animate-spin" style={{ borderColor: 'var(--accent)', borderTopColor: 'transparent' }} />
@@ -38,16 +40,14 @@ export function GlucoseDisplay({ reading, status }: Props) {
     return (
       <div className="flex flex-col items-center justify-center">
         <span className="text-4xl" style={{ color: 'var(--text-muted)' }}>---</span>
-        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Waiting...</span>
+        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Waiting for data...</span>
       </div>
     );
   }
 
-  const bgColor = getGlucoseColor(reading.value);
-  const trendColor = getTrendColor(reading.trendArrow);
   const { elapsed, clock, isStale } = getTimeSinceWithClock(reading.timestamp);
-
-  // Retro terminal prompt
+  const displayColor = isStale ? STALE_COLOR : getGlucoseColor(reading.value);
+  const trendColor = isStale ? STALE_COLOR : getTrendColor(reading.trendArrow);
   const showPrompt = themeId === 'retro';
 
   return (
@@ -61,31 +61,35 @@ export function GlucoseDisplay({ reading, status }: Props) {
         <span
           className="text-6xl font-bold tabular-nums tracking-tight leading-none glow-text"
           style={{
-            color: bgColor,
-            opacity: isStale ? 0.5 : 1,
+            color: displayColor,
+            opacity: isStale ? 0.7 : 1,
             fontFamily: 'var(--font-display)',
-            textShadow: themeId !== 'glass' ? `0 0 12px ${bgColor}40` : 'none',
+            textShadow: themeId !== 'glass' ? `0 0 12px ${displayColor}40` : 'none',
           }}
         >
           {reading.value}
         </span>
         <span
           className="text-4xl leading-none"
-          style={{ color: trendColor, textShadow: themeId !== 'glass' ? `0 0 8px ${trendColor}40` : 'none' }}
+          style={{
+            color: trendColor,
+            opacity: isStale ? 0.7 : 1,
+            textShadow: themeId !== 'glass' ? `0 0 8px ${trendColor}40` : 'none',
+          }}
         >
           {reading.trendArrow}
         </span>
       </div>
 
       <div className="flex items-center gap-1.5 text-[11px]">
-        <span style={{ color: 'var(--text-muted)' }}>mg/dL</span>
-        <span style={{ color: 'var(--text-secondary)' }}>{reading.trendDescription}</span>
+        <span style={{ color: isStale ? STALE_COLOR : 'var(--text-muted)', opacity: isStale ? 0.7 : 1 }}>mg/dL</span>
+        <span style={{ color: isStale ? STALE_COLOR : 'var(--text-secondary)', opacity: isStale ? 0.7 : 1 }}>{reading.trendDescription}</span>
       </div>
 
-      <span className={`text-[10px] mt-0.5 glow-text`} style={{ color: isStale ? 'var(--glucose-urgent)' : 'var(--text-muted)' }}>
-        {isStale && '⚠ '}{elapsed}
+      <span className="text-[10px] mt-0.5 glow-text" style={{ color: isStale ? STALE_COLOR : 'var(--text-muted)' }}>
+        {elapsed}
       </span>
-      <span className="text-[9px]" style={{ color: 'var(--text-muted)', opacity: 0.6 }}>
+      <span className="text-[9px]" style={{ color: isStale ? STALE_COLOR : 'var(--text-muted)', opacity: isStale ? 0.8 : 0.6 }}>
         {clock}
       </span>
     </div>

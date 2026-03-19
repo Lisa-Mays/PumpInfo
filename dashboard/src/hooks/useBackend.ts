@@ -106,7 +106,8 @@ export function useBackend() {
           const data = msg.data;
           setState(prev => ({
             ...prev,
-            currentReading: parseReading(data.current),
+            // Keep previous reading if new one is null (Dexcom hiccup) — it'll show as stale
+            currentReading: parseReading(data.current) ?? prev.currentReading,
             glucoseHistory: (data.history || [])
               .map((r: Record<string, unknown>) => parseReading(r))
               .filter(Boolean)
