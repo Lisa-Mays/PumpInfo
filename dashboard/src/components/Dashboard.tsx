@@ -20,7 +20,18 @@ export function Dashboard({
   currentReading, history, status, pumpStatus,
   lastBolus, iob, dailyCarbs, onDisconnect, onRequestHistory,
 }: Props) {
-  const [timeRange, setTimeRange] = useState<TimeRange>(3);
+  const [timeRange, setTimeRange] = useState<TimeRange>(() => {
+    try {
+      const saved = localStorage.getItem('pumpdash_time_range');
+      if (saved && [3, 6, 12, 24].includes(Number(saved))) return Number(saved) as TimeRange;
+    } catch {}
+    return 12;
+  });
+
+  // Persist time range selection
+  useEffect(() => {
+    try { localStorage.setItem('pumpdash_time_range', String(timeRange)); } catch {}
+  }, [timeRange]);
 
   useEffect(() => {
     onRequestHistory(timeRange);

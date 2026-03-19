@@ -10,10 +10,11 @@ from datetime import datetime, timezone
 from typing import Callable, Optional, Awaitable
 
 from pydexcom import Dexcom
+from pydexcom.errors import AccountError, SessionError, DexcomError, ArgumentError
 
 POLL_INTERVAL = 60  # seconds — CGM updates every 5 min, 60s catches it quickly without hammering API
-HISTORY_MINUTES = 180  # 3 hours
-HISTORY_MAX_COUNT = 36
+HISTORY_MINUTES = 1440  # 24 hours — always keep full day for Avg BG / TIR calculations
+HISTORY_MAX_COUNT = 288  # 12 per hour * 24 hours
 
 TREND_ARROWS = {
     "DoubleUp": "⇈",
@@ -80,18 +81,39 @@ class DexcomPoller:
         self._callback: Optional[Callable] = None
 
     async def test_connection(self):
-        """Test that credentials work. Raises on failure."""
-        # pydexcom is synchronous, run in thread
+        """Test that credentials work. Raises with friendly message on failure."""
         loop = asyncio.get_event_loop()
-        self.dexcom = await loop.run_in_executor(None, self._create_dexcom)
-        # Test by fetching one reading
-        reading = await loop.run_in_executor(None, self.dexcom.get_current_glucose_reading)
-        self._current_reading = reading_to_dict(reading)
+        try:
+            self.dexcom = await loop.run_in_executor(None, self._create_dexcom)
+        except AccountError as e:
+            msg = str(e).lower()
+            if "password" in msg or "invalid" in msg:
+                raise ConnectionError("Incorrect Dexcom username or password. Use the same login as Dexcom Follow or the Dexcom app.")
+            elif "not found" in msg or "account" in msg:
+                raise ConnectionError("Dexcom account not found. Check your username/email and make sure sharing is enabled in the Dexcom app.")
+            else:
+                raise ConnectionError(f"Dexcom login failed: {e}")
+        except ArgumentError as e:
+            raise ConnectionError(f"Invalid login details: {e}")
+        except DexcomError as e:
+            raise ConnectionError(f"Dexcom service error: {e}. Try again in a moment.")
+        except Exception as e:
+            raise ConnectionError(f"Could not connect to Dexcom: {e}")
+
+        try:
+            reading = await loop.run_in_executor(None, self.dexcom.get_current_glucose_reading)
+            self._current_reading = reading_to_dict(reading)
+        except SessionError:
+            raise ConnectionError("Connected to Dexcom but couldn't fetch data. Make sure sharing is enabled and the CGM is active.")
+        except Exception as e:
+            # Auth worked but no data — might be OK (sensor warmup, etc)
+            print(f"[Dexcom] Auth OK but no reading yet: {e}")
+            self._current_reading = None
 
     def _create_dexcom(self) -> Dexcom:
-        ous = self.region == "ous"
-        # pydexcom constructor: Dexcom(username, password, ous=False)
-        return Dexcom(self.username, self.password, ous=ous)
+        from pydexcom.const import Region
+        region_map = {"us": Region.US, "ous": Region.OUS, "jp": Region.JP}
+        return Dexcom(username=self.username, password=self.password, region=region_map.get(self.region, Region.US))
 
     def start(self, callback: Optional[Callable] = None):
         """Start the async polling loop."""

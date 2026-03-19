@@ -31,7 +31,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
-LEARNING_INTERVAL = 15 * 60       # 15 min during learning phase
+LEARNING_INTERVAL = 5 * 60        # 5 min during learning phase (catch uploads faster)
 ADAPTIVE_POLL_INTERVAL = 60       # 1 min during active window
 MIN_DETECTIONS_FOR_ADAPTIVE = 10  # need this many data points before switching
 BUFFER_MINUTES = 4                # extra padding on each side of predicted window
@@ -270,7 +270,7 @@ class TandemPoller:
     async def _fetch_and_broadcast(self, loop):
         """Fetch last 3 days of events, decode, broadcast."""
         now = datetime.now(timezone.utc)
-        min_date = (now - timedelta(days=3)).strftime("%Y-%m-%d")
+        min_date = (now - timedelta(days=7)).strftime("%Y-%m-%d")
         max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
         raw = await loop.run_in_executor(None, lambda: self.mgr.fetch_pump_events(min_date, max_date))
         if raw:

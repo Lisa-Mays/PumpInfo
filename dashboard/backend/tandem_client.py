@@ -127,9 +127,20 @@ class TandemManager:
             print(f"[Tandem] Authenticated. PumperId: {self.pumper_id}")
             return True
 
+        except requests.HTTPError as e:
+            status = e.response.status_code if e.response is not None else 0
+            if status == 401 or status == 403:
+                raise ConnectionError("Incorrect Tandem email or password. Use your t:connect / source.tandemdiabetes.com login.")
+            elif status == 404:
+                raise ConnectionError("Tandem account not found. Check your email address.")
+            else:
+                raise ConnectionError(f"Tandem login failed (HTTP {status}). Try again in a moment.")
+        except KeyError as e:
+            if "code" in str(e):
+                raise ConnectionError("Incorrect Tandem email or password. Use your t:connect / source.tandemdiabetes.com login.")
+            raise ConnectionError(f"Tandem login failed: unexpected response. {e}")
         except Exception as e:
-            print(f"[Tandem] Auth failed: {e}")
-            return False
+            raise ConnectionError(f"Could not connect to Tandem: {e}")
 
     def _authorized_get(self, url: str) -> requests.Response:
         """GET with auto-retry on 401."""
@@ -152,15 +163,28 @@ class TandemManager:
             resp = self._authorized_get(url)
             data = resp.json()
 
-            if not data or "lastUpload" not in data[0]:
+            if not data:
                 return None
 
-            if "tconnectDeviceId" in data[0]:
-                self.device_id = data[0]["tconnectDeviceId"]
+            # Pick the device with the most recent upload (handles pump replacements)
+            best = None
+            for device in data:
+                upload = device.get("lastUpload", {})
+                if not upload or "lastUploadedAt" not in upload:
+                    continue
+                if best is None or upload["lastUploadedAt"] > best.get("lastUpload", {}).get("lastUploadedAt", ""):
+                    best = device
+
+            if not best:
+                return None
+
+            if "tconnectDeviceId" in best:
+                self.device_id = best["tconnectDeviceId"]
+                print(f"[Tandem] Using device {self.device_id} (most recent upload)")
 
             return {
-                "lastUploadedAt": data[0]["lastUpload"]["lastUploadedAt"],
-                "maxDateWithEvents": data[0]["maxDateWithEvents"],
+                "lastUploadedAt": best["lastUpload"]["lastUploadedAt"],
+                "maxDateWithEvents": best["maxDateWithEvents"],
             }
         except Exception as e:
             print(f"[Tandem] Metadata error: {e}")
@@ -209,39 +233,102 @@ class TandemManager:
             "lastCarbs": None,
             "iob": None,
             "dailyCarbs": 0,
+            "lastBasalRate": None,
+            "lastEventTimestamp": None,
         }
 
+        # Today's date boundaries (local time midnight to 11:59:59 PM)
+        now_local = datetime.now()
+        today_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        today_end = now_local.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
+
         # Walk events chronologically
-        for evt in sorted(events, key=lambda e: e.get("timestamp", "")):
+        prev_battery_pct = None
+        sorted_events = sorted(events, key=lambda e: e.get("timestamp", ""))
+
+        # Insulin tracking: cartridge fill amount minus all delivery since fill
+        cartridge_fill_amount = 0.0
+        cartridge_fill_ts = None
+        bolus_since_fill = 0.0
+        basal_daily_peaks: dict[str, float] = {}  # day -> max dailyTotalBasal
+        basal_at_fill_time = 0.0  # dailyTotalBasal at the moment of fill (pre-fill, old cartridge)
+        last_seen_daily_basal = 0.0  # running tracker of the latest dailyTotalBasal value
+        prime_since_fill = 0.0
+
+        for evt in sorted_events:
             name = evt.get("name", "")
             ts = evt.get("timestamp")
 
             if name == "LID_DAILY_BASAL":
-                state["batteryPercent"] = evt.get("batteryPercentAppRounded")
+                pct = evt.get("batteryPercentAppRounded")
+                state["batteryPercent"] = pct
                 state["iob"] = round(evt.get("iob", 0), 2) if evt.get("iob") else None
+                state["lastBasalRate"] = evt.get("lastBasalRate")
+                state["lastEventTimestamp"] = ts
+
+                if pct is not None and pct == 100:
+                    if prev_battery_pct is not None and prev_battery_pct <= 95:
+                        state["lastChargeTime"] = ts
+                if pct is not None:
+                    prev_battery_pct = pct
+
+                # Track daily basal for insulin calculation
+                daily = evt.get("dailyTotalBasal", 0)
+                last_seen_daily_basal = daily
+                if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
+                    day = ts[:10]
+                    basal_daily_peaks[day] = max(basal_daily_peaks.get(day, 0), daily)
 
             elif name == "LID_BOLUS_COMPLETED":
+                delivered = evt.get("insulindelivered", 0)
                 state["lastBolus"] = {
-                    "units": round(evt.get("insulindelivered", 0), 2),
+                    "units": round(delivered, 2),
                     "timestamp": ts,
                     "type": "standard",
                 }
+                if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
+                    bolus_since_fill += delivered
 
             elif name == "LID_CARBS_ENTERED":
                 carbs = evt.get("carbs", 0)
                 state["lastCarbs"] = {"carbs": round(carbs), "timestamp": ts}
-                state["dailyCarbs"] += round(carbs)
-
-            elif name == "LID_USB_CONNECTED":
-                state["lastChargeTime"] = ts
+                if ts and today_start <= ts <= today_end:
+                    state["dailyCarbs"] += round(carbs)
 
             elif name == "LID_CANNULA_FILLED":
                 state["lastSiteChange"] = ts
+                prime = evt.get("PrimeSize", 0)
+                if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
+                    prime_since_fill += prime
 
             elif name == "LID_CARTRIDGE_FILLED":
                 vol = evt.get("insulinVolume") or evt.get("V2Volume")
-                if vol:
-                    state["insulinRemaining"] = round(float(vol), 1)
+                if vol and float(vol) > 0:
+                    cartridge_fill_amount = float(vol)
+                    cartridge_fill_ts = ts
+                    # Snapshot the running dailyTotalBasal — everything up to now was OLD cartridge
+                    basal_at_fill_time = last_seen_daily_basal
+                    # Reset counters for new cartridge
+                    bolus_since_fill = 0.0
+                    basal_daily_peaks = {}
+                    prime_since_fill = 0.0
+
+        # Calculate insulin remaining: fill amount minus all delivery since fill
+        if cartridge_fill_amount > 0:
+            total_basal = sum(basal_daily_peaks.values())
+            # Subtract pre-fill basal on the fill day (that insulin came from the OLD cartridge)
+            fill_day = cartridge_fill_ts[:10] if cartridge_fill_ts else ""
+            if fill_day in basal_daily_peaks:
+                basal_daily_peaks[fill_day] = max(0, basal_daily_peaks[fill_day] - basal_at_fill_time)
+                total_basal = sum(basal_daily_peaks.values())
+            total_used = bolus_since_fill + total_basal + prime_since_fill
+            remaining = cartridge_fill_amount - total_used
+            state["insulinRemaining"] = round(max(0, remaining), 1)
+
+        # Attach last upload time — use maxDateWithEvents (when pump last had new data)
+        meta = self.fetch_metadata()
+        if meta and meta.get("maxDateWithEvents"):
+            state["lastUploadedAt"] = meta["maxDateWithEvents"]
 
         self._pump_state = state
         return state
@@ -252,7 +339,7 @@ class TandemManager:
 
         # Try a quick sync if we have no data
         now = datetime.now(timezone.utc)
-        min_date = (now - timedelta(days=3)).strftime("%Y-%m-%d")
+        min_date = (now - timedelta(days=7)).strftime("%Y-%m-%d")
         max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
 
         raw = self.fetch_pump_events(min_date, max_date)

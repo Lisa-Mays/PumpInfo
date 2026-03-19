@@ -2,8 +2,7 @@ Pump Data
 
 ---
 
-My kiddo was recently diagnosed with Type 1 diabetes.  Although there are some amazing things to help manage this disease, I'd
-really like a desktop screen that can keep an eye on her insulin on board, blood sugar values, pump charge, and more at a glance.
+My kiddo was recently diagnosed with Type 1 diabetes.  Although there are some amazing things to help manage this disease, I'd really like a desktop screen that can keep an eye on her insulin on board, blood sugar values, pump charge, and more at a glance.
 
 The ultimate goal of this project is to use a 7.9 inch lcd screen to display all of this information.
 
@@ -13,13 +12,77 @@ This started as a Python script to pull Tandem Mobi pump events and Dexcom CGM r
 
 What It Does
 
-- Pulls real-time glucose readings from Dexcom Share (polls every 60 seconds to catch the 5-min CGM updates ASAP)
-- Fetches Tandem Mobi pump events via the Tandem Source API (PKCE OAuth, JWT auth, binary event decoding)
-- Displays everything on a live dashboard: current BG with trend arrow, 3/6/12/24 hour glucose graph, IOB, last bolus, battery, insulin remaining, site change, charge time
-- Smart Tandem polling that learns when your pump uploads and adapts its check schedule automatically
-- Credentials stored in OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) — no more plaintext json files
-- 4 themes: Glass, Neon, Cyberpunk, Retro Terminal — switchable live from the dashboard
+- Real-time glucose monitoring via Dexcom Share (polls every 60 seconds to catch CGM updates as soon as they land)
+- Fetches Tandem Mobi pump events via Tandem Source API (PKCE OAuth, JWT auth, binary event decoding)
+- Live dashboard showing: current BG with trend arrow, 3/6/12/24 hour glucose graph, IOB, last bolus, daily carbs, battery, insulin remaining, last charge, last site change, and last Tandem Source upload time
+- High (181) and Low (69) threshold lines always visible on the glucose graph
+- Between Tandem Source uploads, the dashboard estimates IOB decay and insulin consumption in real-time using the last known basal rate, then snaps back to ground truth when fresh data arrives
+- Self-adapting Tandem Source poller that learns when your pump uploads and adjusts its schedule automatically
+- Credentials stored in OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) — never stored as plaintext
+- 4 switchable themes: Glass, Neon, Cyberpunk, Retro Terminal
 - Cross-platform: builds for macOS, Windows, Linux via Tauri
+- Demo mode for UI development without real accounts
+
+---
+
+How The Calculations Work
+
+*Insulin Remaining*
+
+The pump reports how many units were loaded when the cartridge was filled (`LID_CARTRIDGE_FILLED` event with `insulinVolume`).  From that point forward, we subtract everything that gets delivered:
+- All boluses (`LID_BOLUS_COMPLETED` → `insulindelivered`)
+- All basal delivery (`LID_DAILY_BASAL` → `dailyTotalBasal`, which is cumulative from midnight and resets each day)
+- Cannula primes (`LID_CANNULA_FILLED` → `PrimeSize`)
+
+Important detail: on the day of a cartridge change, `dailyTotalBasal` includes insulin delivered from the OLD cartridge before the fill.  We snapshot the basal value at fill time and subtract it so we only count what came from the new cartridge.
+
+Between Tandem Source uploads, we estimate consumption using the last known basal rate × time elapsed.  When real data arrives, it corrects.
+
+*IOB (Insulin on Board)*
+
+IOB comes directly from the pump via `LID_DAILY_BASAL` events.  Between uploads, we decay it using an exponential model (time constant ~100 minutes, which approximates Tandem's 5-hour insulin action curve).  This is close enough for display — when real data arrives it snaps back to the actual value.
+
+*Daily Carbs*
+
+Sum of all `LID_CARBS_ENTERED` events from midnight to 11:59 PM local time on the current day.  Resets at midnight.
+
+*Average BG and Time in Range*
+
+Calculated from the last 24 hours of Dexcom readings regardless of what time range the graph is showing.  Time in range = readings between 69 and 181 mg/dL.
+
+*Battery*
+
+Reported directly by the pump in `LID_DAILY_BASAL` events.  We decode the raw millivolt reading and map it to a percentage using a lookup table calibrated against actual app readings.
+
+*Last Charged*
+
+We walk the battery history looking for the transition from ≤95% to 100%.  The first time the pump reports 100% after being at or below 95% is when the charge completed.  This catches the actual "fully charged" moment rather than just "was at 100% at some point."  We look back 7 days to catch it.
+
+*Last Site Change*
+
+Timestamp of the most recent `LID_CANNULA_FILLED` event within the last 7 days.
+
+*Pump Data Last Uploaded*
+
+The `maxDateWithEvents` timestamp from Tandem Source metadata — this is when the pump last had new event data, not when we last checked.
+
+---
+
+Smart Tandem Polling
+
+The Mobi uploads to Tandem Source roughly every hour but the exact minute drifts.  Rather than hammer the API, we built a self-adapting poller:
+
+1. **Learning phase** (first 10 detections): checks every 5 minutes, logs every check to `tandem_upload_log.jsonl`
+2. **Adaptive phase**: once it has enough data, it calculates the average upload interval and jitter, then sleeps until the predicted upload window opens and checks every 60 seconds through that window
+3. If it misses the window, it falls back to 5-minute checks until it catches the next one
+
+The pattern model is saved to disk and survives restarts.  You can check the current state at `GET /tandem/patterns`.
+
+---
+
+Multiple Pump Support
+
+If you've replaced your pump (like we did), the app automatically picks the device with the most recent upload.  No manual configuration needed.
 
 ---
 
@@ -38,10 +101,11 @@ PumpInfo/                      # Original Python scripts (still work standalone)
     ├── src-tauri/             # Tauri native shell (Rust)
     ├── backend/               # Python FastAPI backend
     │   ├── server.py          # WebSocket server + REST API
-    │   ├── dexcom_client.py   # Dexcom poller (wraps pydexcom)
+    │   ├── dexcom_client.py   # Dexcom Share poller (wraps pydexcom)
     │   ├── tandem_client.py   # Tandem PKCE auth + event fetch
     │   ├── tandem_poller.py   # Self-adapting poll scheduler
-    │   ├── event_decoder.py   # Binary event decoder (ported)
+    │   ├── pump_estimator.py  # Real-time IOB/insulin estimation
+    │   ├── event_decoder.py   # Binary pump event decoder (ported)
     │   ├── secure_creds.py    # OS keychain credential storage
     │   └── demo_data.py       # Demo mode data simulator
     └── start.sh               # Launch script
@@ -56,8 +120,9 @@ Running the Dashboard
 cd dashboard
 npm install
 cd backend && python3.13 -m venv venv && source venv/bin/activate && pip install -r requirements.txt
+pip install keyring
 
-# Run
+# Run the backend
 cd dashboard/backend && source venv/bin/activate
 python3 -m uvicorn server:app --host 127.0.0.1 --port 8765
 
@@ -69,6 +134,11 @@ open src-tauri/target/release/bundle/macos/PumpDash.app
 # Or demo mode (fake data, no accounts needed)
 PUMPDASH_DEMO=1 python3 -m uvicorn server:app --host 127.0.0.1 --port 8765
 ```
+
+Login Notes
+
+- Dexcom: Use your actual Dexcom login, not your follow account.  Sharing must be enabled in the Dexcom app.
+- Tandem Source: Use your t:connect login — same credentials you use for source.tandemdiabetes.com.
 
 ---
 

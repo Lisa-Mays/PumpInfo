@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from demo_data import DemoGlucoseSimulator, generate_demo_pump_state
 from tandem_poller import TandemPoller, DemoTandemPoller
+from pump_estimator import estimate_pump_state
 import secure_creds
 
 app = FastAPI(title="PumpDash Backend")
@@ -56,6 +57,8 @@ class TandemCreds(BaseModel):
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 async def broadcast(message: dict):
+    """Push data to all connected WebSocket clients.
+    When a glucose update fires, also piggyback an estimated pump update."""
     dead = []
     for ws in connected_clients:
         try:
@@ -64,6 +67,17 @@ async def broadcast(message: dict):
             dead.append(ws)
     for ws in dead:
         connected_clients.remove(ws)
+
+    # Piggyback: when glucose updates fire (every 60s), also push estimated pump state
+    if message.get("type") == "glucose_update" and not DEMO_MODE:
+        pump_data = tandem_mgr.get_latest_pump_data() if tandem_mgr else None
+        if pump_data:
+            estimated = estimate_pump_state(pump_data)
+            for ws in connected_clients:
+                try:
+                    await ws.send_json({"type": "pump_update", "data": estimated})
+                except Exception:
+                    pass
 
 
 # ── Dexcom Endpoints ──────────────────────────────────────────────────────────
@@ -90,15 +104,16 @@ async def dexcom_connect(creds: DexcomCreds):
         from dexcom_client import DexcomPoller
         poller = DexcomPoller(creds.username, creds.password, creds.region)
         await poller.test_connection()
-        # Store in OS keychain — not plaintext
         secure_creds.save_dexcom_creds(creds.username, creds.password, creds.region)
         if dexcom_poller:
             dexcom_poller.stop()
         dexcom_poller = poller
         dexcom_poller.start(callback=broadcast)
         return {"status": "connected"}
-    except Exception as e:
+    except ConnectionError as e:
         raise HTTPException(status_code=401, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Could not connect to Dexcom: {e}")
 
 @app.post("/dexcom/disconnect")
 async def dexcom_disconnect():
@@ -162,10 +177,7 @@ async def tandem_connect(creds: TandemCreds):
     try:
         from tandem_client import TandemManager
         mgr = TandemManager(creds.email, creds.password)
-        ok = mgr.authenticate()
-        if not ok:
-            raise HTTPException(status_code=401, detail="Tandem authentication failed")
-        # Store in OS keychain
+        mgr.authenticate()
         secure_creds.save_tandem_creds(creds.email, creds.password)
         tandem_mgr = mgr
 
@@ -176,10 +188,10 @@ async def tandem_connect(creds: TandemCreds):
 
         meta = mgr.fetch_metadata()
         return {"status": "connected", "metadata": meta}
-    except HTTPException:
-        raise
-    except Exception as e:
+    except ConnectionError as e:
         raise HTTPException(status_code=401, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Could not connect to Tandem: {e}")
 
 @app.get("/tandem/status")
 async def tandem_status():
@@ -248,7 +260,8 @@ async def websocket_endpoint(ws: WebSocket):
 
     pump_data = demo_pump_state if DEMO_MODE else (tandem_mgr.get_latest_pump_data() if tandem_mgr else None)
     if pump_data:
-        await ws.send_json({"type": "pump_update", "data": pump_data})
+        estimated = estimate_pump_state(pump_data) if not DEMO_MODE else pump_data
+        await ws.send_json({"type": "pump_update", "data": estimated})
 
     try:
         while True:

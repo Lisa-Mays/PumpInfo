@@ -2,8 +2,8 @@ import type { GlucoseReading, GlucoseRange, GlucoseZone } from '../types/glucose
 
 export const DEFAULT_RANGES: GlucoseRange = {
   urgentLow: 55,
-  low: 70,
-  high: 180,
+  low: 69,
+  high: 181,
   urgentHigh: 250,
 };
 

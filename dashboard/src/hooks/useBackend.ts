@@ -172,14 +172,8 @@ export function useBackend() {
     await fetch(`${API_URL}/tandem/sync?days=${days}`, { method: 'POST' });
   }, []);
 
-  // Request extended glucose history from backend (when user picks 6/12/24hr)
-  const requestHistory = useCallback(async (hours: number) => {
-    try {
-      await fetch(`${API_URL}/dexcom/history?hours=${hours}`, { method: 'POST' });
-    } catch {
-      // non-critical — history will update on next WS push
-    }
-  }, []);
+  // No-op: backend always maintains 24h of history, chart filters client-side
+  const requestHistory = useCallback(async (_hours: number) => {}, []);
 
   useEffect(() => {
     connectWebSocket();
