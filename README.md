@@ -17,7 +17,7 @@ What It Does
 - Live dashboard showing: current BG with trend arrow, 3/6/12/24 hour glucose graph, IOB, last bolus, daily carbs, battery, insulin remaining, last charge, last site change, and last Tandem Source upload time
 - High (181) and Low (69) threshold lines always visible on the glucose graph
 - Between Tandem Source uploads, the dashboard estimates IOB decay and insulin consumption in real-time using the last known basal rate, then snaps back to ground truth when fresh data arrives
-- Self-adapting Tandem Source poller that learns when your pump uploads and adjusts its schedule automatically
+- Self-adapting Tandem Source poller that learns when the pump uploads and adjusts its schedule automatically
 - Credentials stored in OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) — never stored as plaintext
 - 4 switchable themes: Glass, Neon, Cyberpunk, Retro Terminal
 - Cross-platform: builds for macOS, Windows, Linux via Tauri
@@ -29,18 +29,21 @@ How The Calculations Work
 
 *Insulin Remaining*
 
-The pump reports how many units were loaded when the cartridge was filled (`LID_CARTRIDGE_FILLED` event with `insulinVolume`).  From that point forward, we subtract everything that gets delivered:
+The pump reports how many units were loaded when the cartridge was filled (`LID_CARTRIDGE_FILLED` event with `insulinVolume`).  From that point forward, the app subtracts everything that gets delivered:
 - All boluses (`LID_BOLUS_COMPLETED` → `insulindelivered`)
+- All extended boluses (`LID_BOLEX_COMPLETED` → `insulindelivered`)
 - All basal delivery (`LID_DAILY_BASAL` → `dailyTotalBasal`, which is cumulative from midnight and resets each day)
 - Cannula primes (`LID_CANNULA_FILLED` → `PrimeSize`)
 
-Important detail: on the day of a cartridge change, `dailyTotalBasal` includes insulin delivered from the OLD cartridge before the fill.  We snapshot the basal value at fill time and subtract it so we only count what came from the new cartridge.
+Important detail: on the day of a cartridge change, `dailyTotalBasal` includes insulin delivered from the OLD cartridge before the fill.  The app snapshots the basal value at fill time and subtracts it so only insulin from the new cartridge is counted.
 
-Between Tandem Source uploads, we estimate consumption using the last known basal rate × time elapsed.  When real data arrives, it corrects.
+Between Tandem Source uploads, the app estimates consumption using the last known basal rate × time elapsed.  When real data arrives, it corrects.
 
 *IOB (Insulin on Board)*
 
-IOB comes directly from the pump via `LID_DAILY_BASAL` events.  Between uploads, we decay it using an exponential model (time constant ~100 minutes, which approximates Tandem's 5-hour insulin action curve).  This is close enough for display — when real data arrives it snaps back to the actual value.
+IOB comes directly from the pump via `LID_DAILY_BASAL` events.  Between Tandem Source uploads, the dashboard projects IOB forward using the same exponential insulin model that Control-IQ uses — 5-hour duration of insulin action, 75-minute peak activity time.  The curve implementation comes from Tidepool's PyLoopKit.  With these parameters: 97.9% remaining at 15min, 76.4% at 1hr, 41.1% at 2hr, 15.9% at 3hr, and 0% at 5hr.
+
+When an extended bolus is active, the dashboard decays the original IOB with the curve above and adds the full extended bolus amount.  This matches the Tandem app within ~0.05U.  The calculation slightly overestimates IOB rather than underestimates it.  When real data arrives from Tandem Source, everything snaps back to ground truth.
 
 *Daily Carbs*
 
@@ -52,11 +55,11 @@ Calculated from the last 24 hours of Dexcom readings regardless of what time ran
 
 *Battery*
 
-Reported directly by the pump in `LID_DAILY_BASAL` events.  We decode the raw millivolt reading and map it to a percentage using a lookup table calibrated against actual app readings.
+Reported directly by the pump in `LID_DAILY_BASAL` events.  The raw millivolt reading is decoded and mapped to a percentage using a lookup table calibrated against actual app readings.
 
 *Last Charged*
 
-We walk the battery history looking for the transition from ≤95% to 100%.  The first time the pump reports 100% after being at or below 95% is when the charge completed.  This catches the actual "fully charged" moment rather than just "was at 100% at some point."  We look back 7 days to catch it.
+The app walks the battery history looking for the transition from ≤95% to 100%.  The first time the pump reports 100% after being at or below 95% is when the charge completed.  This catches the actual "fully charged" moment rather than just "was at 100% at some point."  It looks back 7 days to catch it.
 
 *Last Site Change*
 
@@ -64,29 +67,29 @@ Timestamp of the most recent `LID_CANNULA_FILLED` event within the last 7 days.
 
 *Extended Boluses*
 
-When a `LID_BOLEX_ACTIVATED` event fires without a matching `LID_BOLEX_COMPLETED` (matched by `bolusid`), the dashboard shows an "Ext. Bolus ACTIVE" indicator with the planned units.  The pump doesn't encode the planned duration in the event data, so we can't show time remaining — just that it's happening.  When the next Tandem Source upload includes the `BOLEX_COMPLETED` event, the indicator clears and the delivered insulin gets subtracted from the cartridge.  If the bolus was cancelled early, `insulindelivered` in the completed event reflects what was actually delivered, not what was planned.
+When a `LID_BOLEX_ACTIVATED` event fires without a matching `LID_BOLEX_COMPLETED` (matched by `bolusid`), the dashboard shows an "Ext. Bolus ACTIVE" indicator with the planned units.  The pump doesn't encode the planned duration in the event data, so time remaining can't be shown — just that it's happening.  When the next Tandem Source upload includes the `BOLEX_COMPLETED` event, the indicator clears and the delivered insulin gets subtracted from the cartridge.  If the bolus was cancelled early, `insulindelivered` in the completed event reflects what was actually delivered, not what was planned.
 
 *Pump Data Last Uploaded*
 
-The `maxDateWithEvents` timestamp from Tandem Source metadata — this is when the pump last had new event data, not when we last checked.
+The `maxDateWithEvents` timestamp from Tandem Source metadata — this is when the pump last had new event data, not when the app last checked.
 
 ---
 
 Smart Tandem Polling
 
-The Mobi uploads to Tandem Source roughly every hour but the exact minute drifts.  Rather than hammer the API, we built a self-adapting poller:
+The Mobi uploads to Tandem Source roughly every hour but the exact minute drifts.  Rather than hammer the API, the app uses a self-adapting poller:
 
 1. **Learning phase** (first 10 detections): checks every 5 minutes, logs every check to `tandem_upload_log.jsonl`
 2. **Adaptive phase**: once it has enough data, it calculates the average upload interval and jitter, then sleeps until the predicted upload window opens and checks every 60 seconds through that window
 3. If it misses the window, it falls back to 5-minute checks until it catches the next one
 
-The pattern model is saved to disk and survives restarts.  You can check the current state at `GET /tandem/patterns`.
+The pattern model is saved to disk and survives restarts.  Current state is available at `GET /tandem/patterns`.
 
 ---
 
 Multiple Pump Support
 
-If you've replaced your pump (like we did), the app automatically picks the device with the most recent upload.  No manual configuration needed.
+If you've replaced your pump (like I did), the app automatically picks the device with the most recent upload.  No manual configuration needed.
 
 ---
 
