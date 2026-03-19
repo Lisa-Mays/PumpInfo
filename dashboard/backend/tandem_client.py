@@ -236,6 +236,7 @@ class TandemManager:
             "lastBasalRate": None,
             "lastEventTimestamp": None,
             "activeExtendedBolus": None,
+            "recentBoluses": [],  # last 5h of bolus deliveries for per-dose IOB decay
         }
 
         # Today's date boundaries (local time midnight to 11:59:59 PM)
@@ -289,9 +290,15 @@ class TandemManager:
                 }
                 if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
                     bolus_since_fill += delivered
+                # Track for per-dose IOB decay
+                if delivered > 0 and ts:
+                    state["recentBoluses"].append({
+                        "units": round(delivered, 2),
+                        "timestamp": ts,
+                        "type": "standard",
+                    })
 
             elif name == "LID_BOLEX_ACTIVATED":
-                # Extended bolus started — track it as active until COMPLETED arrives
                 state["activeExtendedBolus"] = {
                     "bolusid": evt.get("bolusid"),
                     "units": round(evt.get("bolexSize", 0), 2),
@@ -300,13 +307,18 @@ class TandemManager:
 
             elif name == "LID_BOLEX_COMPLETED":
                 delivered = evt.get("insulindelivered", 0)
-                # Clear the active extended bolus if IDs match
                 active = state.get("activeExtendedBolus")
                 if active and active.get("bolusid") == evt.get("bolusid"):
                     state["activeExtendedBolus"] = None
-                # Count delivered insulin toward cartridge usage
                 if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
                     bolus_since_fill += delivered
+                # Track for per-dose IOB decay
+                if delivered > 0 and ts:
+                    state["recentBoluses"].append({
+                        "units": round(delivered, 2),
+                        "timestamp": ts,
+                        "type": "extended",
+                    })
 
             elif name == "LID_CARBS_ENTERED":
                 carbs = evt.get("carbs", 0)
@@ -343,6 +355,19 @@ class TandemManager:
             total_used = bolus_since_fill + total_basal + prime_since_fill
             remaining = cartridge_fill_amount - total_used
             state["insulinRemaining"] = round(max(0, remaining), 1)
+
+        # Trim recentBoluses to last 5 hours (DIA window)
+        if state.get("lastEventTimestamp"):
+            from datetime import datetime as dt
+            try:
+                last_evt = dt.fromisoformat(state["lastEventTimestamp"])
+                dia_cutoff = (last_evt - timedelta(hours=5)).isoformat()
+                state["recentBoluses"] = [
+                    b for b in state["recentBoluses"]
+                    if b.get("timestamp", "") >= dia_cutoff
+                ]
+            except (ValueError, TypeError):
+                pass
 
         # Attach last upload time — use maxDateWithEvents (when pump last had new data)
         meta = self.fetch_metadata()

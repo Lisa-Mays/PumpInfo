@@ -4,44 +4,28 @@ Real-time pump state estimator.
 Projects insulin remaining and IOB forward between Tandem Source uploads.
 When real data arrives, values snap back to ground truth.
 
-IOB decay uses the LoopKit/Tandem exponential insulin model:
-  - DIA (Duration of Insulin Action): 300 minutes (5 hours)
-  - Peak activity time: 75 minutes
-  - This is the same curve Control-IQ uses internally.
-  - Source: LoopKit ExponentialInsulinModel.swift via Tidepool PyLoopKit
+IOB decay uses a ratio method with the LoopKit/Tidepool exponential curve:
+  1. Calculate bolus IOB at the data timestamp using per-dose decay
+  2. Calculate bolus IOB at now using per-dose decay
+  3. The ratio (now / then) captures the correct non-linear decay shape
+  4. Multiply the pump's actual IOB by this ratio
 
-When an extended bolus is active:
-  - Decay the original IOB with the proper curve
-  - Add the full extended bolus amount (it's being actively delivered)
-  - This slightly overestimates since some delivered ext insulin has started
-    decaying, but it matches the Tandem app within ~0.03U
-  - Better to overestimate IOB than underestimate for safety
+This anchors to the pump's real IOB (which includes basal adjustments
+from Control-IQ that we can't see) while using the per-dose curve to
+predict the correct decay trajectory. The curve implementation comes
+from Tidepool's PyLoopKit (DIA=300min, peak=75min).
 """
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
-# Tandem Control-IQ parameters
-DIA_MINUTES = 300.0        # 5-hour duration of insulin action
-PEAK_ACTIVITY_TIME = 75.0  # peak at 75 minutes
+DIA_MINUTES = 300.0
+PEAK_ACTIVITY_TIME = 75.0
 
 
 def percent_effect_remaining(time_min, action_duration=DIA_MINUTES, peak_activity_time=PEAK_ACTIVITY_TIME):
-    """LoopKit exponential IOB decay curve.
-
-    Returns the fraction (0.0 to 1.0) of insulin effect remaining
-    at time_min minutes after delivery.
-
-    At DIA=300, peak=75:
-      15 min: 97.9% remaining
-      60 min: 76.4%
-      75 min: 67.3% (peak activity)
-     120 min: 41.1%
-     180 min: 15.9%
-     240 min:  3.3%
-     300 min:  0.0%
-    """
+    """LoopKit exponential IOB decay curve."""
     if time_min <= 0:
         return 1.0
     if time_min > action_duration:
@@ -54,6 +38,26 @@ def percent_effect_remaining(time_min, action_duration=DIA_MINUTES, peak_activit
 
     return 1 - S * (1 - a) * ((pow(time_min, 2) / (tau * action_duration * (1 - a))
                                - time_min / tau - 1) * math.exp(-time_min / tau) + 1)
+
+
+def _calculate_bolus_iob(recent_boluses: list, at_time: datetime) -> float:
+    """Calculate IOB from boluses by decaying each individually from delivery time."""
+    total_iob = 0.0
+    for bolus in recent_boluses:
+        ts_str = bolus.get("timestamp")
+        units = bolus.get("units", 0)
+        if not ts_str or units <= 0:
+            continue
+        try:
+            delivered_at = datetime.fromisoformat(ts_str)
+            age_minutes = (at_time - delivered_at).total_seconds() / 60
+            if age_minutes < 0:
+                age_minutes = 0
+            remaining = units * percent_effect_remaining(age_minutes)
+            total_iob += remaining
+        except (ValueError, TypeError):
+            continue
+    return total_iob
 
 
 def estimate_pump_state(pump_state: dict) -> dict:
@@ -82,24 +86,35 @@ def estimate_pump_state(pump_state: dict) -> dict:
         return result
 
     # --- Estimate IOB ---
-    iob = pump_state.get("iob")
+    pump_iob = pump_state.get("iob")
+    recent_boluses = pump_state.get("recentBoluses", [])
     active_ext = pump_state.get("activeExtendedBolus")
 
-    if iob is not None and iob > 0:
-        # Decay original IOB using the LoopKit/Tandem curve
-        decay_fraction = percent_effect_remaining(elapsed_minutes)
-        decayed_iob = iob * decay_fraction
+    if pump_iob is not None and pump_iob > 0:
+        if recent_boluses:
+            # Ratio method: use per-dose curve to calculate how much the bolus
+            # IOB decayed from data time to now, then apply that ratio to the
+            # pump's actual IOB. This anchors to the pump's real number (which
+            # includes Control-IQ basal adjustments) while using the per-dose
+            # curve for the correct non-linear decay shape.
+            bolus_iob_at_data = _calculate_bolus_iob(recent_boluses, last_ts)
+            bolus_iob_now = _calculate_bolus_iob(recent_boluses, now)
 
-        if active_ext:
-            # Extended bolus is actively delivering — add its full amount.
-            # The pump's IOB at last data didn't include the ext bolus yet
-            # (it had just started). The delivered insulin adds to IOB.
-            ext_units = active_ext.get("units", 0)
-            estimated_iob = round(decayed_iob + ext_units, 2)
+            if bolus_iob_at_data > 0.01:
+                decay_ratio = bolus_iob_now / bolus_iob_at_data
+                estimated_iob = pump_iob * decay_ratio
+            else:
+                # No significant bolus IOB — fall back to aggregate curve decay
+                estimated_iob = pump_iob * percent_effect_remaining(elapsed_minutes)
         else:
-            estimated_iob = round(decayed_iob, 2)
+            # No bolus history — fall back to aggregate curve decay
+            estimated_iob = pump_iob * percent_effect_remaining(elapsed_minutes)
 
-        result["iob"] = estimated_iob
+        # Active extended bolus: add the full amount (being delivered now)
+        if active_ext:
+            estimated_iob += active_ext.get("units", 0)
+
+        result["iob"] = round(max(0, estimated_iob), 2)
         result["iobEstimated"] = True
 
     # --- Estimate insulin remaining ---
