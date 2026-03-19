@@ -325,6 +325,12 @@ async def shutdown():
 
 if __name__ == "__main__":
     import uvicorn
-    port = 8765
-    print(f"PumpDash Backend {'[DEMO]' if DEMO_MODE else ''} on :{port}")
-    uvicorn.run("server:app", host="127.0.0.1", port=port, reload=True)
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    args, _ = parser.parse_known_args()
+
+    print(f"PumpDash Backend {'[DEMO]' if DEMO_MODE else ''} on {args.host}:{args.port}")
+    uvicorn.run("server:app", host=args.host, port=args.port)

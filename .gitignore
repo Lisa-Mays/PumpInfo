@@ -4,9 +4,15 @@ __pycache__
 *.pyc
 
 # Credentials (never commit)
-*.json
+tandem_creds.json
+dexcom_creds.json
+dashboard/backend/data/credentials.json
+
+# Allow config json files
 !dashboard/package.json
 !dashboard/tsconfig*.json
+!dashboard/src-tauri/tauri.conf.json
+!dashboard/src-tauri/capabilities/*.json
 
 # Binary / temp
 *.bin
