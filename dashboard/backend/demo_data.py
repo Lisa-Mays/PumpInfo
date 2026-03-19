@@ -1,0 +1,172 @@
+"""
+Demo data generator for PumpDash.
+Simulates realistic glucose readings and pump data for UI development.
+Supports up to 24 hours of history.
+"""
+
+import asyncio
+import random
+import math
+from datetime import datetime, timezone, timedelta
+from typing import Callable, Optional, Awaitable
+
+TREND_ARROWS = {
+    "DoubleUp": "⇈", "SingleUp": "↑", "FortyFiveUp": "↗",
+    "Flat": "→", "FortyFiveDown": "↘", "SingleDown": "↓",
+    "DoubleDown": "⇊",
+}
+
+TREND_DESCRIPTIONS = {
+    "DoubleUp": "Rising quickly", "SingleUp": "Rising",
+    "FortyFiveUp": "Rising slightly", "Flat": "Steady",
+    "FortyFiveDown": "Falling slightly", "SingleDown": "Falling",
+    "DoubleDown": "Falling quickly",
+}
+
+
+class DemoGlucoseSimulator:
+    """Generates realistic-looking glucose data with sinusoidal drift + noise."""
+
+    def __init__(self):
+        self._base = 130.0
+        self._phase = random.uniform(0, 2 * math.pi)
+        self._amplitude = 40.0
+        self._period = 7200       # ~2hr cycle
+        self._noise = 8.0
+        self._start_time = datetime.now(timezone.utc) - timedelta(hours=24)
+        self._current_value = 130
+        self._trend = "Flat"
+        self._history: list[dict] = []
+        self._running = False
+        self._task: Optional[asyncio.Task] = None
+        self._callback: Optional[Callable] = None
+
+        # Pre-generate full 24hrs of history (288 readings at 5-min intervals)
+        self._generate_history(hours=24)
+
+    def _generate_history(self, hours: int = 24):
+        """Pre-fill history at 5-min intervals."""
+        now = datetime.now(timezone.utc)
+        readings_count = hours * 12  # 12 per hour at 5-min intervals
+        self._current_value = 130  # reset for clean generation
+        for i in range(readings_count, 0, -1):
+            ts = now - timedelta(minutes=i * 5)
+            elapsed = (ts - self._start_time).total_seconds()
+            value = self._calc_glucose(elapsed)
+            self._history.append(self._make_reading(value, ts))
+
+        if self._history:
+            self._current_value = self._history[-1]["value"]
+
+    def _calc_glucose(self, elapsed_seconds: float) -> int:
+        """Multi-frequency sinusoidal glucose with noise, clamped 45-350."""
+        # Primary wave: ~2hr cycle (post-meal)
+        primary = math.sin(2 * math.pi * elapsed_seconds / self._period + self._phase)
+        # Secondary wave: ~6hr slow drift (diurnal)
+        secondary = 0.4 * math.sin(2 * math.pi * elapsed_seconds / 21600 + self._phase * 0.7)
+        # Tertiary: ~12hr overnight pattern
+        tertiary = 0.2 * math.sin(2 * math.pi * elapsed_seconds / 43200)
+
+        value = self._base + self._amplitude * (primary + secondary + tertiary) + random.gauss(0, self._noise)
+        return max(45, min(350, round(value)))
+
+    def _calc_trend(self, new_val: int, old_val: int) -> str:
+        diff = new_val - old_val
+        if diff > 15: return "DoubleUp"
+        if diff > 8: return "SingleUp"
+        if diff > 3: return "FortyFiveUp"
+        if diff < -15: return "DoubleDown"
+        if diff < -8: return "SingleDown"
+        if diff < -3: return "FortyFiveDown"
+        return "Flat"
+
+    def _make_reading(self, value: int, ts: datetime) -> dict:
+        trend = self._calc_trend(value, self._current_value) if self._current_value else "Flat"
+        self._current_value = value
+        self._trend = trend
+        return {
+            "value": value,
+            "mmolL": round(value * 0.0555, 1),
+            "trend": trend,
+            "trendArrow": TREND_ARROWS.get(trend, "→"),
+            "trendDescription": TREND_DESCRIPTIONS.get(trend, "Steady"),
+            "timestamp": ts.isoformat(),
+            "isStale": False,
+        }
+
+    def start(self, callback: Optional[Callable] = None):
+        self._callback = callback
+        self._running = True
+        self._task = asyncio.ensure_future(self._poll_loop())
+
+    def stop(self):
+        self._running = False
+        if self._task:
+            self._task.cancel()
+
+    async def _poll_loop(self):
+        """Generate new reading every 60 seconds (matches real CGM 5-min cadence)."""
+        tick = 0
+        while self._running:
+            try:
+                now = datetime.now(timezone.utc)
+                elapsed = (now - self._start_time).total_seconds()
+                new_val = self._calc_glucose(elapsed)
+                reading = self._make_reading(new_val, now)
+
+                # Add to history every 5th tick (~5 min)
+                tick += 1
+                if tick % 5 == 0:
+                    self._history.append(reading)
+                    # Keep max 288 readings (24hrs)
+                    if len(self._history) > 288:
+                        self._history = self._history[-288:]
+
+                if self._callback:
+                    await self._callback({
+                        "type": "glucose_update",
+                        "data": self.get_current_state(),
+                    })
+            except Exception as e:
+                print(f"[Demo] Error: {e}")
+
+            await asyncio.sleep(60)
+
+    def get_current_state(self, hours: int = 24) -> dict:
+        """Return current reading + history filtered to requested hours."""
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(hours=hours)
+        filtered = [r for r in self._history if r["timestamp"] >= cutoff.isoformat()]
+        return {
+            "current": {
+                "value": self._current_value,
+                "mmolL": round(self._current_value * 0.0555, 1),
+                "trend": self._trend,
+                "trendArrow": TREND_ARROWS.get(self._trend, "→"),
+                "trendDescription": TREND_DESCRIPTIONS.get(self._trend, "Steady"),
+                "timestamp": now.isoformat(),
+                "isStale": False,
+            },
+            "history": filtered,
+            "status": "connected",
+        }
+
+
+def generate_demo_pump_state() -> dict:
+    """Generate realistic pump status data."""
+    now = datetime.now(timezone.utc)
+    return {
+        "batteryPercent": random.randint(55, 95),
+        "insulinRemaining": round(random.uniform(80, 200), 1),
+        "lastChargeTime": (now - timedelta(hours=random.randint(6, 36))).isoformat(),
+        "lastSiteChange": (now - timedelta(hours=random.randint(12, 60))).isoformat(),
+        "lastUploadedAt": (now - timedelta(minutes=random.randint(3, 20))).isoformat(),
+        "lastBolus": {
+            "units": round(random.uniform(0.5, 6.0), 2),
+            "carbs": random.choice([15, 25, 30, 45, 60, None]),
+            "timestamp": (now - timedelta(minutes=random.randint(30, 180))).isoformat(),
+            "type": "standard",
+        },
+        "iob": round(random.uniform(0.2, 4.5), 2),
+        "dailyCarbs": random.randint(80, 220),
+    }

@@ -1,0 +1,262 @@
+"""
+Tandem Mobi Pump API client.
+Adapted from PumpInfo/get_mobi_events.py — keeps the same auth flow.
+"""
+
+import os
+import json
+import base64
+import urllib.parse
+import time
+import hashlib
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from typing import Optional
+
+import jwt
+import requests
+from jwt.algorithms import RSAAlgorithm
+from jwt import exceptions as jwt_exceptions
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from event_decoder import decode_events
+
+LOGIN = "https://tdcservices.tandemdiabetes.com/accounts/api/login"
+AUTH = "https://tdcservices.tandemdiabetes.com/accounts/api/connect/authorize"
+TOKEN = "https://tdcservices.tandemdiabetes.com/accounts/api/connect/token"
+JWKS = "https://tdcservices.tandemdiabetes.com/accounts/api/.well-known/openid-configuration/jwks"
+SRC = "https://source.tandemdiabetes.com"
+CID = "0oa27ho9tpZE9Arjy4h7"
+REDIR = "https://sso.tandemdiabetes.com/auth/callback"
+HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+JWT_LEEWAY_SECONDS = 300
+
+DATA_DIR = Path(__file__).parent / "data"
+
+
+def _new_session() -> requests.Session:
+    s = requests.Session()
+    s.mount("https://", HTTPAdapter(max_retries=Retry(total=3, backoff_factor=0.5)))
+    return s
+
+
+def _token_expired(tok: str) -> bool:
+    try:
+        payload = jwt.decode(tok, options={"verify_signature": False})
+        return payload.get("exp", 0) < time.time() + 60
+    except Exception:
+        return True
+
+
+class TandemManager:
+    def __init__(self, email: str, password: str):
+        self.email = email
+        self.password = password
+        self.access_token: Optional[str] = None
+        self.id_token: Optional[str] = None
+        self.pumper_id: Optional[str] = None
+        self.device_id: Optional[str] = None
+        self.sess = _new_session()
+        self._last_events: list[dict] = []
+        self._pump_state: dict = {}
+
+    def authenticate(self, force: bool = False) -> bool:
+        """Full PKCE OAuth login flow."""
+        try:
+            if not force and self.access_token and not _token_expired(self.access_token):
+                return True
+
+            # Step 1: Pre-login
+            self.sess.post(
+                LOGIN,
+                json={"username": self.email, "password": self.password},
+                headers={**HDR, "Referer": AUTH},
+            ).raise_for_status()
+
+            # Step 2: PKCE challenge
+            verifier = base64.urlsafe_b64encode(os.urandom(64)).decode().rstrip("=")
+            challenge = base64.urlsafe_b64encode(
+                hashlib.sha256(verifier.encode()).digest()
+            ).decode().rstrip("=")
+
+            auth_url = (
+                f"{AUTH}?client_id={CID}&response_type=code"
+                f"&scope=openid%20profile%20email"
+                f"&redirect_uri={urllib.parse.quote_plus(REDIR)}"
+                f"&code_challenge={challenge}&code_challenge_method=S256"
+            )
+            final_url = self.sess.get(auth_url, headers=HDR, allow_redirects=True).url
+            code = urllib.parse.parse_qs(urllib.parse.urlparse(final_url).query)["code"][0]
+
+            # Step 3: Exchange code for tokens
+            tok = self.sess.post(
+                TOKEN,
+                data={
+                    "grant_type": "authorization_code",
+                    "client_id": CID,
+                    "code": code,
+                    "redirect_uri": REDIR,
+                    "code_verifier": verifier,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            ).json()
+
+            self.access_token = tok["access_token"]
+            self.id_token = tok["id_token"]
+
+            # Step 4: Decode ID token for pumperId
+            kid = jwt.get_unverified_header(self.id_token)["kid"]
+            jwk_set = self.sess.get(JWKS).json()["keys"]
+            key = next(RSAAlgorithm.from_jwk(json.dumps(k)) for k in jwk_set if k["kid"] == kid)
+
+            try:
+                claims = jwt.decode(
+                    self.id_token, key=key, algorithms=["RS256"],
+                    audience=CID, leeway=JWT_LEEWAY_SECONDS,
+                    options={"require": ["exp", "iat", "aud"]},
+                )
+            except jwt_exceptions.ImmatureSignatureError:
+                time.sleep(2)
+                claims = jwt.decode(
+                    self.id_token, key=key, algorithms=["RS256"],
+                    audience=CID, leeway=JWT_LEEWAY_SECONDS,
+                )
+
+            self.pumper_id = claims["pumperId"]
+            print(f"[Tandem] Authenticated. PumperId: {self.pumper_id}")
+            return True
+
+        except Exception as e:
+            print(f"[Tandem] Auth failed: {e}")
+            return False
+
+    def _authorized_get(self, url: str) -> requests.Response:
+        """GET with auto-retry on 401."""
+        headers = {**HDR, "Authorization": f"Bearer {self.access_token}"}
+        resp = self.sess.get(url, headers=headers)
+
+        if resp.status_code == 401:
+            if self.authenticate(force=True):
+                headers["Authorization"] = f"Bearer {self.access_token}"
+                resp = self.sess.get(url, headers=headers)
+
+        resp.raise_for_status()
+        return resp
+
+    def fetch_metadata(self) -> Optional[dict]:
+        if not self.pumper_id:
+            return None
+        try:
+            url = f"{SRC}/api/reports/reportsfacade/{self.pumper_id}/pumpeventmetadata"
+            resp = self._authorized_get(url)
+            data = resp.json()
+
+            if not data or "lastUpload" not in data[0]:
+                return None
+
+            if "tconnectDeviceId" in data[0]:
+                self.device_id = data[0]["tconnectDeviceId"]
+
+            return {
+                "lastUploadedAt": data[0]["lastUpload"]["lastUploadedAt"],
+                "maxDateWithEvents": data[0]["maxDateWithEvents"],
+            }
+        except Exception as e:
+            print(f"[Tandem] Metadata error: {e}")
+            return None
+
+    def fetch_pump_events(self, min_date: str, max_date: str) -> Optional[bytes]:
+        if not self.pumper_id:
+            return None
+
+        if not self.device_id:
+            self.fetch_metadata()
+        if not self.device_id:
+            return None
+
+        event_ids = ",".join([
+            "3","4","5","6","11","12","13","14","16","20","21","26","28","33","36","37",
+            "48","53","55","59","60","61","81","64","65","66","90","99","140","171","172",
+            "191","203","212","213","214","230","256","279","280","307","313","369","370",
+            "371","372","394","399","404","405","406","447","460","461",
+        ])
+
+        url = (
+            f"{SRC}/api/reports/reportsfacade/pumpevents/{self.pumper_id}/{self.device_id}"
+            f"?minDate={min_date}&maxDate={max_date}&eventIds={event_ids}"
+        )
+
+        try:
+            print(f"[Tandem] Fetching events {min_date} → {max_date}")
+            r = self._authorized_get(url).text
+            raw_bin = base64.b64decode(r)
+            print(f"[Tandem] Got {len(raw_bin)} bytes")
+            return raw_bin
+        except Exception as e:
+            print(f"[Tandem] Event fetch error: {e}")
+            return None
+
+    def extract_pump_state(self, events: list[dict]) -> dict:
+        """Extract latest pump state from decoded events."""
+        self._last_events = events
+        state = {
+            "batteryPercent": None,
+            "insulinRemaining": None,
+            "lastChargeTime": None,
+            "lastSiteChange": None,
+            "lastBolus": None,
+            "lastCarbs": None,
+            "iob": None,
+            "dailyCarbs": 0,
+        }
+
+        # Walk events chronologically
+        for evt in sorted(events, key=lambda e: e.get("timestamp", "")):
+            name = evt.get("name", "")
+            ts = evt.get("timestamp")
+
+            if name == "LID_DAILY_BASAL":
+                state["batteryPercent"] = evt.get("batteryPercentAppRounded")
+                state["iob"] = round(evt.get("iob", 0), 2) if evt.get("iob") else None
+
+            elif name == "LID_BOLUS_COMPLETED":
+                state["lastBolus"] = {
+                    "units": round(evt.get("insulindelivered", 0), 2),
+                    "timestamp": ts,
+                    "type": "standard",
+                }
+
+            elif name == "LID_CARBS_ENTERED":
+                carbs = evt.get("carbs", 0)
+                state["lastCarbs"] = {"carbs": round(carbs), "timestamp": ts}
+                state["dailyCarbs"] += round(carbs)
+
+            elif name == "LID_USB_CONNECTED":
+                state["lastChargeTime"] = ts
+
+            elif name == "LID_CANNULA_FILLED":
+                state["lastSiteChange"] = ts
+
+            elif name == "LID_CARTRIDGE_FILLED":
+                vol = evt.get("insulinVolume") or evt.get("V2Volume")
+                if vol:
+                    state["insulinRemaining"] = round(float(vol), 1)
+
+        self._pump_state = state
+        return state
+
+    def get_latest_pump_data(self) -> Optional[dict]:
+        if self._pump_state:
+            return self._pump_state
+
+        # Try a quick sync if we have no data
+        now = datetime.now(timezone.utc)
+        min_date = (now - timedelta(days=3)).strftime("%Y-%m-%d")
+        max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+
+        raw = self.fetch_pump_events(min_date, max_date)
+        if raw:
+            events = decode_events(raw)
+            return self.extract_pump_state(events)
+        return None
