@@ -75,15 +75,9 @@ The `maxDateWithEvents` timestamp from Tandem Source metadata — this is when t
 
 ---
 
-Smart Tandem Polling
+Tandem Source Polling
 
-The Mobi uploads to Tandem Source roughly every hour but the exact minute drifts.  Rather than hammer the API, the app uses a self-adapting poller:
-
-1. **Learning phase** (first 10 detections): checks every 5 minutes, logs every check to `tandem_upload_log.jsonl`
-2. **Adaptive phase**: once it has enough data, it calculates the average upload interval and jitter, then sleeps until the predicted upload window opens and checks every 60 seconds through that window
-3. If it misses the window, it falls back to 5-minute checks until it catches the next one
-
-The pattern model is saved to disk and survives restarts.  Current state is available at `GET /tandem/patterns`.
+The Mobi uploads to Tandem Source roughly every hour but the exact minute drifts.  The app checks the Tandem Source metadata endpoint every 5 minutes — this is a tiny call (~200 bytes) that just checks if `maxDateWithEvents` has changed.  When new data is detected, it pulls the full event binary and updates the dashboard.  Every check is logged to `tandem_upload_log.jsonl`.  Upload interval stats are available at `GET /tandem/patterns`.
 
 ---
 

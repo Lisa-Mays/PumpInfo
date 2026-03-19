@@ -290,7 +290,6 @@ class TandemManager:
                 }
                 if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
                     bolus_since_fill += delivered
-                # Track for per-dose IOB decay
                 if delivered > 0 and ts:
                     state["recentBoluses"].append({
                         "units": round(delivered, 2),
@@ -299,11 +298,27 @@ class TandemManager:
                     })
 
             elif name == "LID_BOLEX_ACTIVATED":
+                ext_size = round(evt.get("bolexSize", 0), 2)
                 state["activeExtendedBolus"] = {
                     "bolusid": evt.get("bolusid"),
-                    "units": round(evt.get("bolexSize", 0), 2),
+                    "units": ext_size,
                     "timestamp": ts,
                 }
+                # If activated within 120s of last standard bolus, it's a combo — combine them
+                last = state.get("lastBolus")
+                if last and ts and last.get("timestamp") and ext_size > 0:
+                    try:
+                        from datetime import datetime as dt
+                        last_time = dt.fromisoformat(last["timestamp"])
+                        this_time = dt.fromisoformat(ts)
+                        if abs((this_time - last_time).total_seconds()) < 120:
+                            state["lastBolus"] = {
+                                "units": round(last["units"] + ext_size, 2),
+                                "timestamp": last["timestamp"],
+                                "type": "combo",
+                            }
+                    except (ValueError, TypeError):
+                        pass
 
             elif name == "LID_BOLEX_COMPLETED":
                 delivered = evt.get("insulindelivered", 0)
@@ -312,7 +327,6 @@ class TandemManager:
                     state["activeExtendedBolus"] = None
                 if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
                     bolus_since_fill += delivered
-                # Track for per-dose IOB decay
                 if delivered > 0 and ts:
                     state["recentBoluses"].append({
                         "units": round(delivered, 2),
