@@ -48,12 +48,19 @@ export interface BolusEvent {
   timestamp: Date;
 }
 
+export interface ActiveExtendedBolus {
+  bolusid: number;
+  units: number;
+  timestamp: Date;
+}
+
 export interface PumpStatus {
   batteryPercent: number | null;
   insulinRemaining: number | null;
   lastChargeTime: Date | null;
   lastSiteChange: Date | null;
   lastUploadTime: Date | null;
+  activeExtendedBolus: ActiveExtendedBolus | null;
 }
 
 export interface DashboardData {

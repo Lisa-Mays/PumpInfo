@@ -235,6 +235,7 @@ class TandemManager:
             "dailyCarbs": 0,
             "lastBasalRate": None,
             "lastEventTimestamp": None,
+            "activeExtendedBolus": None,
         }
 
         # Today's date boundaries (local time midnight to 11:59:59 PM)
@@ -286,6 +287,24 @@ class TandemManager:
                     "timestamp": ts,
                     "type": "standard",
                 }
+                if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
+                    bolus_since_fill += delivered
+
+            elif name == "LID_BOLEX_ACTIVATED":
+                # Extended bolus started — track it as active until COMPLETED arrives
+                state["activeExtendedBolus"] = {
+                    "bolusid": evt.get("bolusid"),
+                    "units": round(evt.get("bolexSize", 0), 2),
+                    "timestamp": ts,
+                }
+
+            elif name == "LID_BOLEX_COMPLETED":
+                delivered = evt.get("insulindelivered", 0)
+                # Clear the active extended bolus if IDs match
+                active = state.get("activeExtendedBolus")
+                if active and active.get("bolusid") == evt.get("bolusid"):
+                    state["activeExtendedBolus"] = None
+                # Count delivered insulin toward cartridge usage
                 if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
                     bolus_since_fill += delivered
 

@@ -62,6 +62,10 @@ We walk the battery history looking for the transition from ≤95% to 100%.  The
 
 Timestamp of the most recent `LID_CANNULA_FILLED` event within the last 7 days.
 
+*Extended Boluses*
+
+When a `LID_BOLEX_ACTIVATED` event fires without a matching `LID_BOLEX_COMPLETED` (matched by `bolusid`), the dashboard shows an "Ext. Bolus ACTIVE" indicator with the planned units.  The pump doesn't encode the planned duration in the event data, so we can't show time remaining — just that it's happening.  When the next Tandem Source upload includes the `BOLEX_COMPLETED` event, the indicator clears and the delivered insulin gets subtracted from the cartridge.  If the bolus was cancelled early, `insulindelivered` in the completed event reflects what was actually delivered, not what was planned.
+
 *Pump Data Last Uploaded*
 
 The `maxDateWithEvents` timestamp from Tandem Source metadata — this is when the pump last had new event data, not when we last checked.

@@ -37,12 +37,22 @@ function parseReading(raw: Record<string, unknown>): GlucoseReading | null {
 }
 
 function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
+  let activeExtendedBolus = null;
+  const ext = raw.activeExtendedBolus as Record<string, unknown> | null;
+  if (ext) {
+    activeExtendedBolus = {
+      bolusid: ext.bolusid as number,
+      units: ext.units as number,
+      timestamp: new Date(ext.timestamp as string),
+    };
+  }
   return {
     batteryPercent: (raw.batteryPercent as number) ?? null,
     insulinRemaining: (raw.insulinRemaining as number) ?? null,
     lastChargeTime: raw.lastChargeTime ? new Date(raw.lastChargeTime as string) : null,
     lastSiteChange: raw.lastSiteChange ? new Date(raw.lastSiteChange as string) : null,
     lastUploadTime: raw.lastUploadedAt ? new Date(raw.lastUploadedAt as string) : null,
+    activeExtendedBolus,
   };
 }
 
@@ -60,7 +70,7 @@ export function useBackend() {
   const [state, setState] = useState<BackendState>({
     currentReading: null,
     glucoseHistory: [],
-    pumpStatus: { batteryPercent: null, insulinRemaining: null, lastChargeTime: null, lastSiteChange: null, lastUploadTime: null },
+    pumpStatus: { batteryPercent: null, insulinRemaining: null, lastChargeTime: null, lastSiteChange: null, lastUploadTime: null, activeExtendedBolus: null },
     lastBolus: null,
     iob: null,
     dailyCarbs: null,

@@ -76,6 +76,26 @@ export function BottomBar({ pumpStatus, lastBolus }: Pick<Props, 'pumpStatus' | 
       style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', paddingLeft: '40px' }}
     >
       <Pill label="Last Bolus" value={bolusText} />
+      {pumpStatus.activeExtendedBolus && (
+        <div
+          className="flex items-center gap-1.5 px-3 py-1 rounded-lg border"
+          style={{
+            background: 'var(--pill-accent-bg)',
+            borderColor: 'var(--pill-accent-border)',
+          }}
+        >
+          <span className="text-sm" style={{ color: 'var(--pill-accent-text)' }}>Ext. Bolus</span>
+          <span className="text-base font-semibold tabular-nums" style={{ color: 'var(--pill-accent-text)' }}>
+            {pumpStatus.activeExtendedBolus.units}U
+          </span>
+          <span
+            className="text-xs px-1.5 py-0.5 rounded"
+            style={{ background: 'var(--accent)', color: '#fff', fontSize: '10px' }}
+          >
+            ACTIVE
+          </span>
+        </div>
+      )}
       <Pill label="Insulin" value={insulinText} />
       <Pill label="Battery" value={batteryText} />
 
