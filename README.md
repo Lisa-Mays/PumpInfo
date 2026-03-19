@@ -170,6 +170,12 @@ Requirements
 
 ---
 
+Event Definitions
+
+The pump event IDs are mapped thanks to other people's efforts in decoding from other open source projects.  These mappings may be incomplete or inaccurate for some event types.
+
+---
+
 Disclaimer
 
 This tool is for personal, educational, and research use only.
