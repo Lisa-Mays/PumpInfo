@@ -43,7 +43,7 @@ export function LoginScreen({ onConnect, error, isConnecting }: Props) {
 
         <div className="grid grid-cols-2 gap-6">
           <div className="space-y-3">
-            <h2 className="text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--accent)' }}>Dexcom Follow</h2>
+            <h2 className="text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--accent)' }}>Dexcom</h2>
             <p className="text-[10px] -mt-1 mb-1" style={{ color: 'var(--text-muted)' }}>
               Use your actual Dexcom login, not your follow account. Sharing must be enabled in the Dexcom app.
             </p>
@@ -67,7 +67,7 @@ export function LoginScreen({ onConnect, error, isConnecting }: Props) {
 
           <div className="space-y-3">
             <h2 className="text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--glucose-in-range)' }}>
-              Tandem Source <span className="font-normal normal-case" style={{ color: 'var(--text-muted)' }}>(optional)</span>
+              Tandem Source
             </h2>
             <p className="text-[10px] -mt-1 mb-1" style={{ color: 'var(--text-muted)' }}>
               Use your t:connect login — the same credentials you use for source.tandemdiabetes.com.
