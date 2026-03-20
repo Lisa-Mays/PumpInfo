@@ -106,12 +106,18 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ''
 
+      - name: Create macOS zip with ditto
+        if: runner.os == 'macOS'
+        run: |
+          cd dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/macos
+          ditto -c -k --sequesterRsrc --keepParent PumpDash.app PumpDash-macOS.zip
+
       - name: Upload macOS installer
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: PumpDash-macOS-Installer
-          path: dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          path: dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/macos/PumpDash-macOS.zip
 
       - name: Upload Windows installer
         if: runner.os == 'Windows'

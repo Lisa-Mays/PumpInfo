@@ -136,6 +136,10 @@ open src-tauri/target/release/bundle/macos/PumpDash.app
 PUMPDASH_DEMO=1 python3 -m uvicorn server:app --host 127.0.0.1 --port 8765
 ```
 
+macOS Note
+
+The app is not signed with an Apple Developer certificate.  On first launch, right-click the app → Open → Open.  This only needs to be done once.
+
 Login Notes
 
 - Dexcom: Use your actual Dexcom login, not your follow account.  Sharing must be enabled in the Dexcom app.
