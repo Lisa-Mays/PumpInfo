@@ -333,4 +333,4 @@ if __name__ == "__main__":
     args, _ = parser.parse_known_args()
 
     print(f"PumpDash Backend {'[DEMO]' if DEMO_MODE else ''} on {args.host}:{args.port}")
-    uvicorn.run("server:app", host=args.host, port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port)
