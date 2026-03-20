@@ -22,6 +22,7 @@ dashboard/backend/data/credentials.json
 .vscode
 .idea
 .DS_Store
+**/.DS_Store
 *.sw?
 
 # Test files
@@ -43,4 +44,5 @@ dashboard/backend/data/tandem_upload_log.jsonl
 dashboard/backend/data/tandem_pattern.json
 
 # Logs
-*.logdashboard/src-tauri/Cargo.lock
+*.log
+dashboard/src-tauri/Cargo.lock

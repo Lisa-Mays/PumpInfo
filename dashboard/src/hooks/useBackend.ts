@@ -1,14 +1,15 @@
-/**
- * React hook to connect to the Python FastAPI backend via WebSocket.
- * All data logic lives in Python — this just receives and displays it.
- */
+// ws hook for backend connection. all data logic is in python.
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { GlucoseReading, PumpStatus, BolusEvent, DexcomCredentials } from '../types/glucose';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
 const API_URL = 'http://127.0.0.1:8765';
-const RECONNECT_DELAY = 3000;
+const RECONNECT_DELAY = 2000;
+const STARTUP_DELAY = 1000;     // brief wait before first WS attempt
+const STARTUP_GRACE = 20000;    // suppress errors during this period
+const PUMP_POLL_DELAY = 5000;   // start polling for pump data after this
+const PUMP_POLL_INTERVAL = 5000; // keep polling every 5s until pump data arrives
 
 interface BackendState {
   currentReading: GlucoseReading | null;
@@ -74,7 +75,7 @@ export function useBackend() {
     lastBolus: null,
     iob: null,
     dailyCarbs: null,
-    connectionStatus: 'disconnected',
+    connectionStatus: 'connecting',  // start as connecting, not disconnected
     dexcomConnected: false,
     tandemConnected: false,
     lastError: null,
@@ -83,6 +84,47 @@ export function useBackend() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pumpPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const startTimeRef = useRef<number>(Date.now());
+
+  const isStartupPhase = () => Date.now() - startTimeRef.current < STARTUP_GRACE;
+
+  // poll http for pump data, retries every 5s until it arrives
+  const pollPumpData = useCallback(async () => {
+    try {
+      const resp = await fetch(`${API_URL}/tandem/status`);
+      if (!resp.ok) {
+        pumpPollTimerRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+        return;
+      }
+      const data = await resp.json();
+      if (data.pump) {
+        // got pump object, check if it has real data
+        const p = data.pump;
+        const hasData = p.batteryPercent !== null || p.iob !== null || p.lastBolus !== null || p.insulinRemaining !== null;
+        if (hasData) {
+          // got actual pump data, stop polling
+          setState(prev => ({
+            ...prev,
+            pumpStatus: parsePumpStatus(p),
+            lastBolus: parseBolus(p.lastBolus),
+            iob: p.iob ?? null,
+            dailyCarbs: p.dailyCarbs ?? null,
+            tandemConnected: true,
+          }));
+        } else {
+          // pump object but all nulls, keep polling
+          pumpPollTimerRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+        }
+      } else {
+        // no pump at all, keep polling
+        pumpPollTimerRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+      }
+    } catch {
+      // backend not responding, keep trying
+      pumpPollTimerRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+    }
+  }, []);
 
   const connectWebSocket = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
@@ -96,6 +138,16 @@ export function useBackend() {
       pingTimerRef.current = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }));
       }, 30000);
+
+      // If no pump data received via WebSocket within 10 seconds, poll HTTP
+      pumpPollTimerRef.current = setTimeout(() => {
+        setState(prev => {
+          if (!prev.tandemConnected) {
+            pollPumpData();
+          }
+          return prev;
+        });
+      }, PUMP_POLL_DELAY);
     };
 
     ws.onmessage = (event) => {
@@ -106,7 +158,6 @@ export function useBackend() {
           const data = msg.data;
           setState(prev => ({
             ...prev,
-            // Keep previous reading if new one is null (Dexcom hiccup) — it'll show as stale
             currentReading: parseReading(data.current) ?? prev.currentReading,
             glucoseHistory: (data.history || [])
               .map((r: Record<string, unknown>) => parseReading(r))
@@ -118,6 +169,11 @@ export function useBackend() {
 
         if (msg.type === 'pump_update' && msg.data) {
           const data = msg.data;
+          // cancel pump poll, got data via ws
+          if (pumpPollTimerRef.current) {
+            clearTimeout(pumpPollTimerRef.current);
+            pumpPollTimerRef.current = null;
+          }
           setState(prev => ({
             ...prev,
             pumpStatus: parsePumpStatus(data),
@@ -134,14 +190,20 @@ export function useBackend() {
 
     ws.onclose = () => {
       if (pingTimerRef.current) clearInterval(pingTimerRef.current);
-      setState(prev => ({ ...prev, connectionStatus: 'disconnected' }));
+      // don't show disconnected during startup, just silently reconnect
+      if (!isStartupPhase()) {
+        setState(prev => ({ ...prev, connectionStatus: 'disconnected' }));
+      }
       reconnectTimerRef.current = setTimeout(connectWebSocket, RECONNECT_DELAY);
     };
 
     ws.onerror = () => {
-      setState(prev => ({ ...prev, connectionStatus: 'error', lastError: 'WebSocket error' }));
+      // Suppress error messages during startup grace period
+      if (!isStartupPhase()) {
+        setState(prev => ({ ...prev, connectionStatus: 'error', lastError: 'WebSocket error' }));
+      }
     };
-  }, []);
+  }, [pollPumpData]);
 
   const connectDexcom = useCallback(async (creds: DexcomCredentials) => {
     try {
@@ -183,14 +245,22 @@ export function useBackend() {
     await fetch(`${API_URL}/tandem/sync?days=${days}`, { method: 'POST' });
   }, []);
 
-  // No-op: backend always maintains 24h of history, chart filters client-side
-  const requestHistory = useCallback(async (_hours: number) => {}, []);
+  const requestHistory = useCallback(async (hours: number) => {
+    try {
+      await fetch(`${API_URL}/dexcom/history?hours=${hours}`, { method: 'POST' });
+    } catch {
+      // backend not reachable, ignore
+    }
+  }, []);
 
+  // Delay first WebSocket connection to give backend time to start
   useEffect(() => {
-    connectWebSocket();
+    const startupTimer = setTimeout(connectWebSocket, STARTUP_DELAY);
     return () => {
+      clearTimeout(startupTimer);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (pingTimerRef.current) clearInterval(pingTimerRef.current);
+      if (pumpPollTimerRef.current) clearTimeout(pumpPollTimerRef.current);
       wsRef.current?.close();
     };
   }, [connectWebSocket]);

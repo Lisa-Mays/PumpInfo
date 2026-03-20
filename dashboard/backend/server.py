@@ -1,11 +1,21 @@
 """
-PumpDash Backend — FastAPI + WebSocket for real-time glucose + pump data.
-Supports --demo flag for dummy data. Tandem poller auto-adapts its polling
-schedule based on observed upload patterns. Credentials stored in OS keychain.
+pumpdash backend. fastapi + websocket for glucose + pump data.
+--demo flag for fake data. creds in os keychain.
 """
+
+# force utf-8 stdout/stderr on Windows so non-ASCII in print() never crashes
+import os
+import sys
+if sys.platform == "win32":
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 import asyncio
 import json
+import logging
 import os
 import sys
 from datetime import datetime, timezone, timedelta
@@ -31,7 +41,30 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ── Global State ──────────────────────────────────────────────────────────────
+# file logging for debugging sidecar on windows
+def _setup_file_logging():
+    """add file handler to root logger. don't touch stdout/stderr."""
+    try:
+        log_dir = Path(os.environ.get("APPDATA", str(Path.home()))) / "PumpDash"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "pumpdash.log"
+
+        fh = logging.FileHandler(log_path, mode="w", encoding="utf-8")
+        fh.setLevel(logging.DEBUG)
+        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+
+        root = logging.getLogger()
+        root.setLevel(logging.DEBUG)
+        root.addHandler(fh)
+
+        logging.info(f"[Log] Writing to {log_path}")
+        return log_path
+    except Exception:
+        return None
+
+LOG_PATH = _setup_file_logging()
+
+# global state
 DATA_DIR = Path(__file__).parent / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
@@ -44,7 +77,7 @@ connected_clients: list[WebSocket] = []
 demo_pump_state: Optional[dict] = None
 
 
-# ── Models ────────────────────────────────────────────────────────────────────
+# models
 class DexcomCreds(BaseModel):
     username: str
     password: str
@@ -55,10 +88,9 @@ class TandemCreds(BaseModel):
     password: str
 
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+# helpers
 async def broadcast(message: dict):
-    """Push data to all connected WebSocket clients.
-    When a glucose update fires, also piggyback an estimated pump update."""
+    """push to all ws clients. piggyback pump update on glucose updates."""
     dead = []
     for ws in connected_clients:
         try:
@@ -80,7 +112,7 @@ async def broadcast(message: dict):
                     pass
 
 
-# ── Dexcom Endpoints ──────────────────────────────────────────────────────────
+# dexcom endpoints
 @app.get("/health")
 async def health():
     saved = secure_creds.has_saved_creds() if not DEMO_MODE else {"dexcom": True, "tandem": True}
@@ -131,7 +163,7 @@ async def dexcom_current():
 
 @app.post("/dexcom/history")
 async def dexcom_history(hours: int = 3):
-    """Fetch extended glucose history and push via WebSocket."""
+    """fetch extended glucose history and push via ws."""
     if not dexcom_poller:
         return {"status": "disconnected"}
 
@@ -161,7 +193,7 @@ async def dexcom_history(hours: int = 3):
     return {"status": "ok", "readings": len(state.get("history", []))}
 
 
-# ── Tandem Endpoints ──────────────────────────────────────────────────────────
+# tandem endpoints
 @app.post("/tandem/connect")
 async def tandem_connect(creds: TandemCreds):
     global tandem_mgr, tandem_poller, demo_pump_state
@@ -186,7 +218,7 @@ async def tandem_connect(creds: TandemCreds):
         tandem_poller = TandemPoller(mgr, broadcast_fn=broadcast)
         tandem_poller.start()
 
-        # Fetch pump data immediately — don't wait for the 5-min poller
+        # fetch pump data now, don't wait for the 5-min poller
         meta = mgr.fetch_metadata()
         pump_data = mgr.get_latest_pump_data()
         if pump_data:
@@ -232,27 +264,114 @@ async def tandem_sync(days: int = 7):
 
 @app.get("/tandem/patterns")
 async def tandem_patterns():
-    """View the upload pattern analysis — model state, intervals, hit rate."""
     if DEMO_MODE:
         return DemoTandemPoller.get_pattern_summary()
     return TandemPoller.get_pattern_summary()
 
+@app.get("/tandem/debug")
+async def tandem_debug():
+    """debug endpoint for tandem data issues."""
+    debug = {
+        "tandem_mgr_exists": tandem_mgr is not None,
+        "tandem_mgr_authenticated": tandem_mgr.access_token is not None if tandem_mgr else False,
+        "tandem_mgr_pumper_id": tandem_mgr.pumper_id if tandem_mgr else None,
+        "tandem_mgr_device_id": tandem_mgr.device_id if tandem_mgr else None,
+        "poller_running": tandem_poller is not None,
+        "has_keychain_creds": secure_creds.load_tandem_creds() is not None,
+    }
+    if tandem_mgr:
+        ps = tandem_mgr._pump_state
+        debug["pump_state_type"] = type(ps).__name__
+        debug["pump_state_keys"] = list(ps.keys()) if isinstance(ps, dict) else None
+        debug["pump_state_battery"] = ps.get("batteryPercent") if isinstance(ps, dict) else None
+        debug["pump_state_iob"] = ps.get("iob") if isinstance(ps, dict) else None
+        debug["pump_state_lastEvent"] = ps.get("lastEventTimestamp") if isinstance(ps, dict) else None
+        debug["pump_state_recentBoluses"] = len(ps.get("recentBoluses", [])) if isinstance(ps, dict) else None
+        # Check if events were decoded
+        last_events = tandem_mgr._last_events
+        debug["last_events_count"] = len(last_events) if last_events else 0
+        if last_events:
+            event_names = {}
+            for e in last_events:
+                name = e.get("name", "unknown")
+                event_names[name] = event_names.get(name, 0) + 1
+            debug["event_types"] = event_names
+            # Show last 3 LID_DAILY_BASAL events
+            basals = [e for e in last_events if e.get("name") == "LID_DAILY_BASAL"]
+            if basals:
+                debug["last_basal_events"] = basals[-3:]
+    return debug
+
+@app.get("/tandem/test-fetch")
+async def tandem_test_fetch():
+    """test event fetch, return actual error if it fails."""
+    if not tandem_mgr:
+        return {"error": "Tandem not connected"}
+    try:
+        now = datetime.now(timezone.utc)
+        min_date = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+        meta = tandem_mgr.fetch_metadata()
+        raw = tandem_mgr.fetch_pump_events(min_date, max_date)
+        if raw is None:
+            return {
+                "error": "fetch_pump_events returned None",
+                "last_error": tandem_mgr._last_error,  # actual exception + traceback
+                "device_id": tandem_mgr.device_id,
+                "pumper_id": tandem_mgr.pumper_id,
+                "token_present": tandem_mgr.access_token is not None,
+                "metadata": meta,
+                "log_path": str(LOG_PATH) if LOG_PATH else None,
+            }
+        from event_decoder import decode_events
+        events = decode_events(raw)
+        return {
+            "status": "ok",
+            "bytes": len(raw),
+            "events": len(events),
+            "device_id": tandem_mgr.device_id,
+            "sample_events": [e.get("name") for e in events[:5]] if events else [],
+        }
+    except Exception as e:
+        import traceback
+        return {"error": str(e), "traceback": traceback.format_exc()}
+
+@app.get("/log")
+async def get_log(lines: int = 100):
+    """last N lines of debug log."""
+    if not LOG_PATH:
+        return {"error": "logging not available"}
+    try:
+        text = LOG_PATH.read_text(encoding="utf-8")
+        all_lines = text.splitlines()
+        return {"lines": all_lines[-lines:], "total": len(all_lines), "path": str(LOG_PATH)}
+    except Exception as e:
+        return {"error": str(e)}
+
+@app.post("/shutdown")
+async def shutdown_server():
+    """graceful shutdown, called by tauri before killing sidecar."""
+    import signal
+    os.kill(os.getpid(), signal.SIGTERM)
+    return {"status": "shutting_down"}
+
+
 @app.delete("/credentials")
 async def clear_credentials():
-    """Remove all stored credentials from OS keychain."""
+    """wipe all creds from keychain."""
     secure_creds.clear_all()
     return {"status": "cleared"}
 
 @app.get("/credentials/status")
 async def credentials_status():
-    """Check which credentials are stored (without revealing them)."""
+    """check which creds are stored."""
     if DEMO_MODE:
         return {"dexcom": True, "tandem": True, "storage": "demo"}
     saved = secure_creds.has_saved_creds()
     return {**saved, "storage": "os_keychain"}
 
 
-# ── WebSocket ─────────────────────────────────────────────────────────────────
+# websocket
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
@@ -267,6 +386,18 @@ async def websocket_endpoint(ws: WebSocket):
     if pump_data:
         estimated = estimate_pump_state(pump_data) if not DEMO_MODE else pump_data
         await ws.send_json({"type": "pump_update", "data": estimated})
+    elif tandem_mgr and not DEMO_MODE:
+        # backend might still be fetching, retry after a delay
+        async def retry_pump():
+            await asyncio.sleep(5)
+            pd = tandem_mgr.get_latest_pump_data() if tandem_mgr else None
+            if pd:
+                estimated = estimate_pump_state(pd)
+                try:
+                    await ws.send_json({"type": "pump_update", "data": estimated})
+                except Exception:
+                    pass
+        asyncio.ensure_future(retry_pump())
 
     try:
         while True:
@@ -279,13 +410,13 @@ async def websocket_endpoint(ws: WebSocket):
         print(f"[WS] Client disconnected ({len(connected_clients)} total)")
 
 
-# ── Startup/Shutdown ──────────────────────────────────────────────────────────
+# startup/shutdown
 @app.on_event("startup")
 async def startup():
     global dexcom_poller, tandem_mgr, tandem_poller, demo_pump_state
 
     if DEMO_MODE:
-        print("[Startup] DEMO MODE — simulated data")
+        print("[Startup] DEMO MODE - simulated data")
         sim = DemoGlucoseSimulator()
         dexcom_poller = sim
         sim.start(callback=broadcast)
@@ -307,18 +438,37 @@ async def startup():
         except Exception as e:
             print(f"[Startup] Dexcom auto-connect failed: {e}")
 
+    # start tandem in background so uvicorn accepts connections immediately
     tan_creds = secure_creds.load_tandem_creds()
     if tan_creds:
-        try:
-            from tandem_client import TandemManager
-            mgr = TandemManager(tan_creds["email"], tan_creds["password"])
-            if mgr.authenticate():
-                tandem_mgr = mgr
-                tandem_poller = TandemPoller(mgr, broadcast_fn=broadcast)
-                tandem_poller.start()
-                print("[Startup] Tandem auto-connected from keychain + poller started")
-        except Exception as e:
-            print(f"[Startup] Tandem auto-connect failed: {e}")
+        async def tandem_background_init():
+            global tandem_mgr, tandem_poller
+            try:
+                from tandem_client import TandemManager
+                loop = asyncio.get_event_loop()
+                mgr = TandemManager(tan_creds["email"], tan_creds["password"])
+                # Run auth in thread so it doesn't block the event loop
+                ok = await loop.run_in_executor(None, mgr.authenticate)
+                if ok:
+                    tandem_mgr = mgr
+                    print(f"[Startup] Tandem authenticated (device={mgr.device_id})")
+                    # Fetch data in thread
+                    pump_data = await loop.run_in_executor(None, mgr.get_latest_pump_data)
+                    if pump_data:
+                        print(f"[Startup] Tandem data ready - battery={pump_data.get('batteryPercent')}% iob={pump_data.get('iob')}")
+                        await broadcast({"type": "pump_update", "data": pump_data})
+                    else:
+                        print("[Startup] Tandem auth OK but no pump data - poller will retry")
+                    tandem_poller = TandemPoller(mgr, broadcast_fn=broadcast)
+                    tandem_poller.start()
+                    print("[Startup] Tandem poller started")
+                else:
+                    print("[Startup] Tandem authentication returned False")
+            except Exception as e:
+                import traceback
+                print(f"[Startup] Tandem auto-connect failed: {e}")
+                traceback.print_exc()
+        asyncio.ensure_future(tandem_background_init())
 
 @app.on_event("shutdown")
 async def shutdown():

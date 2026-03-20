@@ -1,6 +1,6 @@
 """
-Tandem Mobi Pump API client.
-Adapted from PumpInfo/get_mobi_events.py — keeps the same auth flow.
+tandem mobi pump api client.
+ported from get_mobi_events.py, same auth flow.
 """
 
 import os
@@ -35,6 +35,9 @@ JWT_LEEWAY_SECONDS = 300
 DATA_DIR = Path(__file__).parent / "data"
 
 
+REQUEST_TIMEOUT = 30  # prevents indefinite hangs on windows
+
+
 def _new_session() -> requests.Session:
     s = requests.Session()
     s.mount("https://", HTTPAdapter(max_retries=Retry(total=3, backoff_factor=0.5)))
@@ -60,9 +63,10 @@ class TandemManager:
         self.sess = _new_session()
         self._last_events: list[dict] = []
         self._pump_state: dict = {}
+        self._last_error: Optional[str] = None
 
     def authenticate(self, force: bool = False) -> bool:
-        """Full PKCE OAuth login flow."""
+        """pkce oauth login."""
         try:
             if not force and self.access_token and not _token_expired(self.access_token):
                 return True
@@ -72,6 +76,7 @@ class TandemManager:
                 LOGIN,
                 json={"username": self.email, "password": self.password},
                 headers={**HDR, "Referer": AUTH},
+                timeout=REQUEST_TIMEOUT,
             ).raise_for_status()
 
             # Step 2: PKCE challenge
@@ -86,7 +91,7 @@ class TandemManager:
                 f"&redirect_uri={urllib.parse.quote_plus(REDIR)}"
                 f"&code_challenge={challenge}&code_challenge_method=S256"
             )
-            final_url = self.sess.get(auth_url, headers=HDR, allow_redirects=True).url
+            final_url = self.sess.get(auth_url, headers=HDR, allow_redirects=True, timeout=REQUEST_TIMEOUT).url
             code = urllib.parse.parse_qs(urllib.parse.urlparse(final_url).query)["code"][0]
 
             # Step 3: Exchange code for tokens
@@ -100,6 +105,7 @@ class TandemManager:
                     "code_verifier": verifier,
                 },
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
+                timeout=REQUEST_TIMEOUT,
             ).json()
 
             self.access_token = tok["access_token"]
@@ -107,7 +113,7 @@ class TandemManager:
 
             # Step 4: Decode ID token for pumperId
             kid = jwt.get_unverified_header(self.id_token)["kid"]
-            jwk_set = self.sess.get(JWKS).json()["keys"]
+            jwk_set = self.sess.get(JWKS, timeout=REQUEST_TIMEOUT).json()["keys"]
             key = next(RSAAlgorithm.from_jwk(json.dumps(k)) for k in jwk_set if k["kid"] == kid)
 
             try:
@@ -143,14 +149,14 @@ class TandemManager:
             raise ConnectionError(f"Could not connect to Tandem: {e}")
 
     def _authorized_get(self, url: str) -> requests.Response:
-        """GET with auto-retry on 401."""
+        """get with auto-retry on 401."""
         headers = {**HDR, "Authorization": f"Bearer {self.access_token}"}
-        resp = self.sess.get(url, headers=headers)
+        resp = self.sess.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
 
         if resp.status_code == 401:
             if self.authenticate(force=True):
                 headers["Authorization"] = f"Bearer {self.access_token}"
-                resp = self.sess.get(url, headers=headers)
+                resp = self.sess.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
 
         resp.raise_for_status()
         return resp
@@ -168,7 +174,7 @@ class TandemManager:
                 return None
 
             # Pick the device with the most recent upload (handles pump replacements)
-            # Always re-evaluate — don't cache stale device selection
+            # always re-evaluate, don't cache stale device selection
             best = None
             for device in data:
                 upload = device.get("lastUpload", {})
@@ -218,17 +224,22 @@ class TandemManager:
         )
 
         try:
-            print(f"[Tandem] Fetching events {min_date} → {max_date}")
-            r = self._authorized_get(url).text
-            raw_bin = base64.b64decode(r)
+            print(f"[Tandem] Fetching events {min_date} -> {max_date}")
+            # .content not .text -- .text uses cp1252 on windows which corrupts base64
+            raw_bin = base64.b64decode(self._authorized_get(url).content)
             print(f"[Tandem] Got {len(raw_bin)} bytes")
+            self._last_error = None
             return raw_bin
         except Exception as e:
-            print(f"[Tandem] Event fetch error: {e}")
+            import traceback
+            tb = traceback.format_exc()
+            self._last_error = f"{type(e).__name__}: {e}\n{tb}"
+            print(f"[Tandem] event fetch error: {e}")
+            print(tb)
             return None
 
     def extract_pump_state(self, events: list[dict]) -> dict:
-        """Extract latest pump state from decoded events."""
+        """walk events and extract latest pump state."""
         self._last_events = events
         state = {
             "batteryPercent": None,
@@ -245,10 +256,8 @@ class TandemManager:
             "recentBoluses": [],  # last 5h of bolus deliveries for per-dose IOB decay
         }
 
-        # Today's date boundaries (local time midnight to 11:59:59 PM)
-        now_local = datetime.now()
-        today_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-        today_end = now_local.replace(hour=23, minute=59, second=59, microsecond=999999).isoformat()
+        # date prefix for carb comparison, works with any tz offset
+        today_prefix = datetime.now().strftime("%Y-%m-%d")
 
         # Walk events chronologically
         prev_battery_pct = None
@@ -310,7 +319,7 @@ class TandemManager:
                     "units": ext_size,
                     "timestamp": ts,
                 }
-                # If activated within 120s of last standard bolus, it's a combo — combine them
+                # within 120s of last standard bolus = combo, combine them
                 last = state.get("lastBolus")
                 if last and ts and last.get("timestamp") and ext_size > 0:
                     try:
@@ -343,7 +352,7 @@ class TandemManager:
             elif name == "LID_CARBS_ENTERED":
                 carbs = evt.get("carbs", 0)
                 state["lastCarbs"] = {"carbs": round(carbs), "timestamp": ts}
-                if ts and today_start <= ts <= today_end:
+                if ts and ts[:10] == today_prefix:
                     state["dailyCarbs"] += round(carbs)
 
             elif name == "LID_CANNULA_FILLED":
@@ -357,7 +366,7 @@ class TandemManager:
                 if vol and float(vol) > 0:
                     cartridge_fill_amount = float(vol)
                     cartridge_fill_ts = ts
-                    # Snapshot the running dailyTotalBasal — everything up to now was OLD cartridge
+                    # snapshot basal at fill time, everything before was old cartridge
                     basal_at_fill_time = last_seen_daily_basal
                     # Reset counters for new cartridge
                     bolus_since_fill = 0.0
@@ -389,7 +398,7 @@ class TandemManager:
             except (ValueError, TypeError):
                 pass
 
-        # Attach last upload time — use maxDateWithEvents (when pump last had new data)
+        # attach last upload time (when pump last had new data)
         meta = self.fetch_metadata()
         if meta and meta.get("maxDateWithEvents"):
             state["lastUploadedAt"] = meta["maxDateWithEvents"]

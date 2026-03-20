@@ -70,7 +70,7 @@ export function LoginScreen({ onConnect, error, isConnecting }: Props) {
               Tandem Source
             </h2>
             <p className="text-[10px] -mt-1 mb-1" style={{ color: 'var(--text-muted)' }}>
-              Use your t:connect login — the same credentials you use for source.tandemdiabetes.com.
+              Use your t:connect login, the same credentials you use for source.tandemdiabetes.com.
             </p>
             <div>
               <label className="block text-xs mb-1" style={{ color: 'var(--text-muted)' }}>Email</label>

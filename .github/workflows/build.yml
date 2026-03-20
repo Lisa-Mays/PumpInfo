@@ -70,6 +70,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set version from git tag
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          # patch tauri.conf.json
+          cd dashboard/src-tauri
+          sed -i.bak "s/\"version\": \".*\"/\"version\": \"$VERSION\"/" tauri.conf.json && rm -f tauri.conf.json.bak
+          # patch Cargo.toml
+          sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml && rm -f Cargo.toml.bak
+          echo "Set version to $VERSION"
+          grep '"version"' tauri.conf.json
+          grep '^version' Cargo.toml
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -110,14 +124,14 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           cd dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/macos
-          ditto -c -k --sequesterRsrc --keepParent PumpDash.app PumpDash-macOS.zip
+          ditto -c -k --sequesterRsrc --keepParent PumpDash.app PumpDash-${{ env.VERSION }}-macOS.zip
 
       - name: Upload macOS installer
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: PumpDash-macOS-Installer
-          path: dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/macos/PumpDash-macOS.zip
+          path: dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/macos/PumpDash-${{ env.VERSION }}-macOS.zip
 
       - name: Upload Windows installer
         if: runner.os == 'Windows'
@@ -143,8 +157,19 @@ jobs:
           name: PumpDash-Windows-Installer
           path: release
 
+      - name: Delete existing release if re-tagging
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          # delete old release so assets get replaced cleanly
+          gh release delete "$TAG" --yes --cleanup-tag=false 2>/dev/null || true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: release/*
           generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,12 +1,6 @@
 """
-Tandem Source poller.
-
-Checks Tandem Source metadata every 5 minutes. If maxDateWithEvents changed,
-pulls the full event data and broadcasts to WebSocket clients. The metadata
-check is tiny (~200 bytes). The full binary pull (~160KB) only happens when
-there's new data.
-
-Every check is logged to tandem_upload_log.jsonl for pattern visibility.
+tandem source poller. checks metadata every 5 min, pulls events if new.
+logs every check to tandem_upload_log.jsonl.
 """
 
 import asyncio
@@ -48,7 +42,7 @@ class TandemPoller:
     def start(self):
         self._running = True
         self._task = asyncio.ensure_future(self._poll_loop())
-        print(f"[TandemPoller] Started — checking every {CHECK_INTERVAL // 60} min")
+        print(f"[TandemPoller] Started - checking every {CHECK_INTERVAL // 60} min")
 
     def stop(self):
         self._running = False
@@ -93,7 +87,7 @@ class TandemPoller:
             self._log_check(is_new, max_event_ts)
 
             if is_new:
-                print(f"[TandemPoller] New data — maxEvent: {max_event_ts}")
+                print(f"[TandemPoller] New data - maxEvent: {max_event_ts}")
                 self._last_max_event = max_event_ts
 
                 # Pull full events
@@ -120,7 +114,7 @@ class TandemPoller:
 
     @staticmethod
     def get_pattern_summary() -> dict:
-        """Return upload log stats."""
+        """upload log stats."""
         if not PATTERN_LOG.exists():
             return {"total_checks": 0, "total_detections": 0}
 
@@ -157,7 +151,7 @@ class TandemPoller:
 
 
 class DemoTandemPoller:
-    """Demo version — simulates periodic pump updates."""
+    """demo version, simulates periodic pump updates."""
 
     def __init__(self, broadcast_fn: Optional[Callable] = None):
         self.broadcast = broadcast_fn

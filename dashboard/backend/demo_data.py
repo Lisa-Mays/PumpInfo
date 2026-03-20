@@ -25,7 +25,7 @@ TREND_DESCRIPTIONS = {
 
 
 class DemoGlucoseSimulator:
-    """Generates realistic-looking glucose data with sinusoidal drift + noise."""
+    """fake glucose data with sinusoidal drift + noise."""
 
     def __init__(self):
         self._base = 130.0
@@ -45,7 +45,7 @@ class DemoGlucoseSimulator:
         self._generate_history(hours=24)
 
     def _generate_history(self, hours: int = 24):
-        """Pre-fill history at 5-min intervals."""
+        """prefill history at 5-min intervals."""
         now = datetime.now(timezone.utc)
         readings_count = hours * 12  # 12 per hour at 5-min intervals
         self._current_value = 130  # reset for clean generation
@@ -59,7 +59,7 @@ class DemoGlucoseSimulator:
             self._current_value = self._history[-1]["value"]
 
     def _calc_glucose(self, elapsed_seconds: float) -> int:
-        """Multi-frequency sinusoidal glucose with noise, clamped 45-350."""
+        """sinusoidal glucose with noise, clamped 45-350."""
         # Primary wave: ~2hr cycle (post-meal)
         primary = math.sin(2 * math.pi * elapsed_seconds / self._period + self._phase)
         # Secondary wave: ~6hr slow drift (diurnal)
@@ -105,7 +105,7 @@ class DemoGlucoseSimulator:
             self._task.cancel()
 
     async def _poll_loop(self):
-        """Generate new reading every 60 seconds (matches real CGM 5-min cadence)."""
+        """new reading every 60s."""
         tick = 0
         while self._running:
             try:
@@ -133,7 +133,7 @@ class DemoGlucoseSimulator:
             await asyncio.sleep(60)
 
     def get_current_state(self, hours: int = 24) -> dict:
-        """Return current reading + history filtered to requested hours."""
+        """current reading + history for requested hours."""
         now = datetime.now(timezone.utc)
         cutoff = now - timedelta(hours=hours)
         filtered = [r for r in self._history if r["timestamp"] >= cutoff.isoformat()]
@@ -153,7 +153,7 @@ class DemoGlucoseSimulator:
 
 
 def generate_demo_pump_state() -> dict:
-    """Generate realistic pump status data."""
+    """fake pump status data."""
     now = datetime.now(timezone.utc)
     return {
         "batteryPercent": random.randint(55, 95),

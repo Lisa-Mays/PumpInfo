@@ -1,7 +1,5 @@
 """
-Dexcom real-time glucose poller.
-Uses pydexcom for the Share API, wraps it with async polling + WebSocket push.
-Polls every 30 seconds to catch new readings ASAP (CGM reads every 5 min).
+dexcom glucose poller. wraps pydexcom with async polling + ws push.
 """
 
 import asyncio
@@ -12,8 +10,8 @@ from typing import Callable, Optional, Awaitable
 from pydexcom import Dexcom
 from pydexcom.errors import AccountError, SessionError, DexcomError, ArgumentError
 
-POLL_INTERVAL = 60  # seconds — CGM updates every 5 min, 60s catches it quickly without hammering API
-HISTORY_MINUTES = 1440  # 24 hours — always keep full day for Avg BG / TIR calculations
+POLL_INTERVAL = 60  # cgm updates every 5 min, 60s catches it fast
+HISTORY_MINUTES = 1440  # 24h for avg bg / tir
 HISTORY_MAX_COUNT = 288  # 12 per hour * 24 hours
 
 TREND_ARROWS = {
@@ -44,7 +42,7 @@ TREND_DESCRIPTIONS = {
 
 
 def reading_to_dict(reading) -> dict:
-    """Convert a pydexcom GlucoseReading to a serializable dict."""
+    """pydexcom reading to dict."""
     if reading is None:
         return None
 
@@ -81,7 +79,7 @@ class DexcomPoller:
         self._callback: Optional[Callable] = None
 
     async def test_connection(self):
-        """Test that credentials work. Raises with friendly message on failure."""
+        """test creds, raises on failure."""
         loop = asyncio.get_event_loop()
         try:
             self.dexcom = await loop.run_in_executor(None, self._create_dexcom)
@@ -106,7 +104,7 @@ class DexcomPoller:
         except SessionError:
             raise ConnectionError("Connected to Dexcom but couldn't fetch data. Make sure sharing is enabled and the CGM is active.")
         except Exception as e:
-            # Auth worked but no data — might be OK (sensor warmup, etc)
+            # auth worked but no data, might be ok (sensor warmup etc)
             print(f"[Dexcom] Auth OK but no reading yet: {e}")
             self._current_reading = None
 
@@ -116,7 +114,7 @@ class DexcomPoller:
         return Dexcom(username=self.username, password=self.password, region=region_map.get(self.region, Region.US))
 
     def start(self, callback: Optional[Callable] = None):
-        """Start the async polling loop."""
+        """start async polling loop."""
         self._callback = callback
         self._running = True
         self._task = asyncio.ensure_future(self._poll_loop())
@@ -128,7 +126,7 @@ class DexcomPoller:
             self._task = None
 
     async def _poll_loop(self):
-        """Main polling loop — runs every 30 seconds."""
+        """main polling loop."""
         loop = asyncio.get_event_loop()
 
         while self._running:

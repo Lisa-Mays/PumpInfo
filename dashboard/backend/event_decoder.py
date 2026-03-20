@@ -1,6 +1,6 @@
 """
-Tandem Mobi binary event decoder.
-Ported from PumpInfo/decode_mobi_events.py — same logic, clean interface.
+tandem mobi binary event decoder.
+ported from decode_mobi_events.py.
 """
 
 import struct
@@ -35,7 +35,9 @@ def decode_header(record):
     event_id = source_and_id & 0x0FFF
     timestamp_raw = read_uint32(record, 2)
     seq_num = read_uint32(record, 6)
-    ts = datetime.datetime.utcfromtimestamp(TIMESTAMP_BASE + timestamp_raw)
+    # timezone-aware local time so isoformat() includes offset (e.g. -04:00)
+    # without the offset, Windows WebView2 parses the string as UTC
+    ts = datetime.datetime.fromtimestamp(TIMESTAMP_BASE + timestamp_raw, tz=datetime.timezone.utc).astimezone()
     return {
         "source": source,
         "event_id": event_id,
@@ -57,7 +59,7 @@ def battery_percent_lookup(raw_val):
     return 0
 
 
-# ── Event Decoders ────────────────────────────────────────────────────────────
+# event decoders
 
 def decode_daily_basal(record):
     hdr = decode_header(record)
@@ -206,7 +208,7 @@ def decode_shelf_mode(record):
     return {**hdr, "name": "LID_SHELF_MODE"}
 
 
-# ── Decoder Registry ──────────────────────────────────────────────────────────
+# decoder registry
 DECODERS = {
     3: decode_basal_rate_change,
     4: decode_alert_activated,
@@ -234,7 +236,7 @@ DECODERS = {
 
 
 def decode_events(data: bytes) -> list[dict]:
-    """Decode raw binary pump data into a list of event dicts."""
+    """decode raw binary pump data into event dicts."""
     events = []
     for i in range(0, len(data) - EVENT_LEN + 1, EVENT_LEN):
         record = data[i : i + EVENT_LEN]

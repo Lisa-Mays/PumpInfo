@@ -38,7 +38,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     scanlines: false, crtVignette: false,
   },
   neon: {
-    id: 'neon', name: 'Neon', icon: '⚡',
+    id: 'neon', name: 'Neon', icon: '◇',
     vars: { ...BASE_VARS,
       '--bg-primary': '#050510', '--bg-secondary': 'rgba(0,255,200,0.02)',
       '--bg-card': 'rgba(0,255,200,0.01)', '--bg-sidebar': '#050510',

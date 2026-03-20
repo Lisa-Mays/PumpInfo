@@ -1,23 +1,12 @@
 """
-Real-time pump state estimator.
-
-Projects insulin remaining and IOB forward between Tandem Source uploads.
-When real data arrives, values snap back to ground truth.
-
-IOB decay uses a ratio method with the LoopKit/Tidepool exponential curve:
-  1. Calculate bolus IOB at the data timestamp using per-dose decay
-  2. Calculate bolus IOB at now using per-dose decay
-  3. The ratio (now / then) captures the correct non-linear decay shape
-  4. Multiply the pump's actual IOB by this ratio
-
-This anchors to the pump's real IOB (which includes basal adjustments
-from Control-IQ that we can't see) while using the per-dose curve to
-predict the correct decay trajectory. The curve implementation comes
-from Tidepool's PyLoopKit (DIA=300min, peak=75min).
+real-time pump state estimator.
+projects iob and insulin remaining forward between tandem uploads
+using tidepool/loopkit exponential curve (DIA=300min, peak=75min).
+snaps back to ground truth when real data arrives.
 """
 
 import math
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 
 DIA_MINUTES = 300.0
@@ -25,7 +14,7 @@ PEAK_ACTIVITY_TIME = 75.0
 
 
 def percent_effect_remaining(time_min, action_duration=DIA_MINUTES, peak_activity_time=PEAK_ACTIVITY_TIME):
-    """LoopKit exponential IOB decay curve."""
+    """loopkit exponential iob decay curve."""
     if time_min <= 0:
         return 1.0
     if time_min > action_duration:
@@ -41,7 +30,7 @@ def percent_effect_remaining(time_min, action_duration=DIA_MINUTES, peak_activit
 
 
 def _calculate_bolus_iob(recent_boluses: list, at_time: datetime) -> float:
-    """Calculate IOB from boluses by decaying each individually from delivery time."""
+    """iob from boluses, decay each individually from delivery time."""
     total_iob = 0.0
     for bolus in recent_boluses:
         ts_str = bolus.get("timestamp")
@@ -50,7 +39,13 @@ def _calculate_bolus_iob(recent_boluses: list, at_time: datetime) -> float:
             continue
         try:
             delivered_at = datetime.fromisoformat(ts_str)
-            age_minutes = (at_time - delivered_at).total_seconds() / 60
+            # match tz-awareness, use local copy to avoid mutating caller
+            ref = at_time
+            if delivered_at.tzinfo is not None and ref.tzinfo is None:
+                ref = ref.astimezone()
+            elif delivered_at.tzinfo is None and ref.tzinfo is not None:
+                delivered_at = delivered_at.astimezone()
+            age_minutes = (ref - delivered_at).total_seconds() / 60
             if age_minutes < 0:
                 age_minutes = 0
             remaining = units * percent_effect_remaining(age_minutes)
@@ -61,10 +56,7 @@ def _calculate_bolus_iob(recent_boluses: list, at_time: datetime) -> float:
 
 
 def estimate_pump_state(pump_state: dict) -> dict:
-    """
-    Take the last known pump state and project it forward to now.
-    Returns a new dict with estimated values. Does NOT modify the original.
-    """
+    """project pump state forward to now. returns new dict."""
     if not pump_state:
         return pump_state
 
@@ -76,10 +68,13 @@ def estimate_pump_state(pump_state: dict) -> dict:
 
     try:
         last_ts = datetime.fromisoformat(last_ts_str)
+        # make sure both sides are tz-aware for subtraction
+        if last_ts.tzinfo is not None:
+            now = datetime.now().astimezone()
+        else:
+            now = datetime.now()
     except (ValueError, TypeError):
         return result
-
-    now = datetime.now()
     elapsed_minutes = (now - last_ts).total_seconds() / 60
 
     if elapsed_minutes < 1:
@@ -92,11 +87,7 @@ def estimate_pump_state(pump_state: dict) -> dict:
 
     if pump_iob is not None and pump_iob > 0:
         if recent_boluses:
-            # Ratio method: use per-dose curve to calculate how much the bolus
-            # IOB decayed from data time to now, then apply that ratio to the
-            # pump's actual IOB. This anchors to the pump's real number (which
-            # includes Control-IQ basal adjustments) while using the per-dose
-            # curve for the correct non-linear decay shape.
+            # ratio method: per-dose curve from data time vs now, apply to pump's actual iob
             bolus_iob_at_data = _calculate_bolus_iob(recent_boluses, last_ts)
             bolus_iob_now = _calculate_bolus_iob(recent_boluses, now)
 
@@ -104,10 +95,10 @@ def estimate_pump_state(pump_state: dict) -> dict:
                 decay_ratio = bolus_iob_now / bolus_iob_at_data
                 estimated_iob = pump_iob * decay_ratio
             else:
-                # No significant bolus IOB — fall back to aggregate curve decay
+                # no significant bolus iob, fall back to aggregate curve
                 estimated_iob = pump_iob * percent_effect_remaining(elapsed_minutes)
         else:
-            # No bolus history — fall back to aggregate curve decay
+            # no bolus history, fall back to aggregate curve
             estimated_iob = pump_iob * percent_effect_remaining(elapsed_minutes)
 
         # Active extended bolus: add the full amount (being delivered now)

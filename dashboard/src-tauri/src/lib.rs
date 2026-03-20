@@ -23,10 +23,16 @@ pub fn run() {
       match app.shell().sidecar("pumpdash-backend") {
         Ok(cmd) => {
           match cmd.spawn() {
-            Ok((_rx, child)) => {
+            Ok((mut rx, child)) => {
               log::info!("Backend sidecar spawned");
               let state = app.state::<BackendProcess>();
               *state.0.lock().unwrap() = Some(child);
+              // drain stdout so windows pipe buffer doesn't fill and block the sidecar
+              tauri::async_runtime::spawn(async move {
+                while let Some(_event) = rx.recv().await {
+                  // discard, sidecar logs to %APPDATA%/PumpDash/pumpdash.log
+                }
+              });
             }
             Err(e) => {
               log::warn!("Backend sidecar failed to spawn: {e}. Run the backend manually.");
@@ -42,6 +48,15 @@ pub fn run() {
     })
     .on_window_event(|window, event| {
       if let tauri::WindowEvent::Destroyed = event {
+        // graceful shutdown first, pyinstaller child process survives kill()
+        let _ = std::thread::spawn(|| {
+          let _ = reqwest::blocking::Client::new()
+            .post("http://127.0.0.1:8765/shutdown")
+            .timeout(std::time::Duration::from_secs(2))
+            .send();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
         let state = window.state::<BackendProcess>();
         let mut guard = state.0.lock().unwrap();
         if let Some(child) = guard.take() {
