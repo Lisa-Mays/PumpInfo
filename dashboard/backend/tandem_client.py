@@ -164,23 +164,29 @@ class TandemManager:
             data = resp.json()
 
             if not data:
+                print("[Tandem] Metadata returned empty")
                 return None
 
             # Pick the device with the most recent upload (handles pump replacements)
+            # Always re-evaluate — don't cache stale device selection
             best = None
             for device in data:
                 upload = device.get("lastUpload", {})
                 if not upload or "lastUploadedAt" not in upload:
                     continue
-                if best is None or upload["lastUploadedAt"] > best.get("lastUpload", {}).get("lastUploadedAt", ""):
+                upload_ts = upload["lastUploadedAt"]
+                best_ts = best.get("lastUpload", {}).get("lastUploadedAt", "") if best else ""
+                if best is None or upload_ts > best_ts:
                     best = device
 
             if not best:
+                print(f"[Tandem] No valid device found in {len(data)} device(s)")
                 return None
 
-            if "tconnectDeviceId" in best:
-                self.device_id = best["tconnectDeviceId"]
-                print(f"[Tandem] Using device {self.device_id} (most recent upload)")
+            new_device_id = best.get("tconnectDeviceId")
+            if new_device_id and new_device_id != self.device_id:
+                print(f"[Tandem] Switching to device {new_device_id} (most recent upload)")
+            self.device_id = new_device_id
 
             return {
                 "lastUploadedAt": best["lastUpload"]["lastUploadedAt"],
@@ -396,6 +402,7 @@ class TandemManager:
             return self._pump_state
 
         # Try a quick sync if we have no data
+        print(f"[Tandem] No cached pump state, fetching fresh data (device_id={self.device_id})")
         now = datetime.now(timezone.utc)
         min_date = (now - timedelta(days=7)).strftime("%Y-%m-%d")
         max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -403,5 +410,7 @@ class TandemManager:
         raw = self.fetch_pump_events(min_date, max_date)
         if raw:
             events = decode_events(raw)
+            print(f"[Tandem] Decoded {len(events)} events from device {self.device_id}")
             return self.extract_pump_state(events)
+        print(f"[Tandem] No event data returned for device {self.device_id}")
         return None

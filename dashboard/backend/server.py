@@ -186,7 +186,12 @@ async def tandem_connect(creds: TandemCreds):
         tandem_poller = TandemPoller(mgr, broadcast_fn=broadcast)
         tandem_poller.start()
 
+        # Fetch pump data immediately — don't wait for the 5-min poller
         meta = mgr.fetch_metadata()
+        pump_data = mgr.get_latest_pump_data()
+        if pump_data:
+            await broadcast({"type": "pump_update", "data": pump_data})
+
         return {"status": "connected", "metadata": meta}
     except ConnectionError as e:
         raise HTTPException(status_code=401, detail=str(e))
