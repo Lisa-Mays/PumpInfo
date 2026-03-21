@@ -194,13 +194,19 @@ class TandemManager:
                 print(f"[Tandem] Switching to device {new_device_id} (most recent upload)")
             self.device_id = new_device_id
 
-            # api returns naive UTC timestamps, tag them so the frontend parses correctly
+            # api returns utc timestamps, convert to naive local to match event timestamps
             last_upload = best["lastUpload"]["lastUploadedAt"]
             max_events = best["maxDateWithEvents"]
-            if last_upload and not last_upload.endswith("Z") and "+" not in last_upload:
-                last_upload += "Z"
-            if max_events and not max_events.endswith("Z") and "+" not in max_events:
-                max_events += "Z"
+            try:
+                last_upload = datetime.fromisoformat(last_upload).replace(
+                    tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%dT%H:%M:%S")
+            except (ValueError, TypeError):
+                pass
+            try:
+                max_events = datetime.fromisoformat(max_events).replace(
+                    tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%dT%H:%M:%S")
+            except (ValueError, TypeError):
+                pass
 
             return {
                 "lastUploadedAt": last_upload,
@@ -275,8 +281,8 @@ class TandemManager:
             "recentBoluses": [],  # last 5h of bolus deliveries for per-dose IOB decay
         }
 
-        # local date for carb comparison (timestamps are utc, need local conversion)
-        today_local = datetime.now().date()
+        # timestamps are naive local, ts[:10] gives local date
+        today_prefix = datetime.now().strftime("%Y-%m-%d")
 
         # Walk events chronologically
         prev_battery_pct = None
@@ -342,8 +348,8 @@ class TandemManager:
                 last = state.get("lastBolus")
                 if last and ts and last.get("timestamp") and ext_size > 0:
                     try:
-                        last_time = datetime.fromisoformat(last["timestamp"].replace("Z", "+00:00"))
-                        this_time = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                        last_time = datetime.fromisoformat(last["timestamp"])
+                        this_time = datetime.fromisoformat(ts)
                         if abs((this_time - last_time).total_seconds()) < 120:
                             state["lastBolus"] = {
                                 "units": round(last["units"] + ext_size, 2),
@@ -370,13 +376,8 @@ class TandemManager:
             elif name == "LID_CARBS_ENTERED":
                 carbs = evt.get("carbs", 0)
                 state["lastCarbs"] = {"carbs": round(carbs), "timestamp": ts}
-                if ts:
-                    try:
-                        evt_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                        if evt_dt.astimezone().date() == today_local:
-                            state["dailyCarbs"] += round(carbs)
-                    except (ValueError, TypeError):
-                        pass
+                if ts and ts[:10] == today_prefix:
+                    state["dailyCarbs"] += round(carbs)
 
             elif name == "LID_CANNULA_FILLED":
                 state["lastSiteChange"] = ts
@@ -411,8 +412,8 @@ class TandemManager:
         # trim recentBoluses to last 5 hours (DIA window)
         if state.get("lastEventTimestamp"):
             try:
-                last_evt = datetime.fromisoformat(state["lastEventTimestamp"].replace("Z", "+00:00"))
-                dia_cutoff = (last_evt - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                last_evt = datetime.fromisoformat(state["lastEventTimestamp"])
+                dia_cutoff = (last_evt - timedelta(hours=5)).isoformat()
                 state["recentBoluses"] = [
                     b for b in state["recentBoluses"]
                     if b.get("timestamp", "") >= dia_cutoff

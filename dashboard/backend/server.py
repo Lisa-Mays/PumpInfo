@@ -88,34 +88,12 @@ class TandemCreds(BaseModel):
     password: str
 
 
-def _ts_to_epoch(obj):
-    """recursively convert iso timestamp strings to epoch ms for the frontend.
-    new Date(number) works identically on every js engine. no parsing."""
-    if isinstance(obj, dict):
-        out = {}
-        for k, v in obj.items():
-            if isinstance(v, str) and len(v) >= 19 and 'T' in v:
-                try:
-                    dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
-                    out[k] = int(dt.timestamp() * 1000)
-                except (ValueError, TypeError):
-                    out[k] = v
-            elif isinstance(v, dict):
-                out[k] = _ts_to_epoch(v)
-            elif isinstance(v, list):
-                out[k] = [_ts_to_epoch(item) if isinstance(item, dict) else item for item in v]
-            else:
-                out[k] = v
-        return out
-    return obj
-
-
 # helpers
 async def broadcast(message: dict):
     """push to all ws clients. piggyback pump update on glucose updates."""
     # convert timestamps to epoch ms so frontend never parses date strings
     if message.get("data"):
-        message = {**message, "data": _ts_to_epoch(message["data"])}
+        message = {**message, "data": message["data"]}
     dead = []
     for ws in connected_clients:
         try:
@@ -129,7 +107,7 @@ async def broadcast(message: dict):
     if message.get("type") == "glucose_update" and not DEMO_MODE:
         pump_data = tandem_mgr.get_latest_pump_data() if tandem_mgr else None
         if pump_data:
-            estimated = _ts_to_epoch(estimate_pump_state(pump_data))
+            estimated = estimate_pump_state(pump_data)
             for ws in connected_clients:
                 try:
                     await ws.send_json({"type": "pump_update", "data": estimated})
@@ -263,7 +241,7 @@ async def tandem_status():
         return {"status": "disconnected"}
     meta = tandem_mgr.fetch_metadata()
     pump_data = tandem_mgr.get_latest_pump_data()
-    return {"status": "connected", "metadata": meta, "pump": _ts_to_epoch(pump_data) if pump_data else None}
+    return {"status": "connected", "metadata": meta, "pump": pump_data}
 
 @app.post("/tandem/sync")
 async def tandem_sync(days: int = 7):
@@ -285,7 +263,7 @@ async def tandem_sync(days: int = 7):
     events = decode_events(raw_data)
     pump_state = tandem_mgr.extract_pump_state(events)
     await broadcast({"type": "pump_update", "data": pump_state})
-    return {"status": "ok", "event_count": len(events), "pump": _ts_to_epoch(pump_state)}
+    return {"status": "ok", "event_count": len(events), "pump": pump_state}
 
 @app.get("/tandem/patterns")
 async def tandem_patterns():
@@ -378,8 +356,7 @@ async def tandem_carbs_debug():
     """show all carb events to diagnose overcounting."""
     if not tandem_mgr or not tandem_mgr._last_events:
         return {"error": "no events"}
-    from datetime import timezone as tz
-    today_local = datetime.now().date()
+    today_prefix = datetime.now().strftime("%Y-%m-%d")
     carb_events = []
     total_today = 0
     for evt in tandem_mgr._last_events:
@@ -388,16 +365,10 @@ async def tandem_carbs_debug():
         ts = evt.get("timestamp", "")
         carbs = evt.get("carbs", 0)
         seq = evt.get("seqNum")
-        try:
-            evt_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-            local_date = evt_dt.astimezone().date()
-            is_today = local_date == today_local
-        except Exception:
-            local_date = None
-            is_today = False
+        is_today = ts[:10] == today_prefix if ts else False
         entry = {
             "timestamp": ts,
-            "local_date": str(local_date),
+            "date": ts[:10] if ts else None,
             "carbs": round(carbs),
             "seqNum": seq,
             "is_today": is_today,
@@ -406,7 +377,7 @@ async def tandem_carbs_debug():
         if is_today:
             total_today += round(carbs)
     return {
-        "today_local": str(today_local),
+        "today": today_prefix,
         "total_carbs_today": total_today,
         "total_carb_events": len(carb_events),
         "today_carb_events": [e for e in carb_events if e["is_today"]],
@@ -475,20 +446,20 @@ async def websocket_endpoint(ws: WebSocket):
     print(f"[WS] Client connected ({len(connected_clients)} total)")
 
     if dexcom_poller:
-        state = _ts_to_epoch(dexcom_poller.get_current_state())
+        state = dexcom_poller.get_current_state()
         await ws.send_json({"type": "glucose_update", "data": state})
 
     pump_data = demo_pump_state if DEMO_MODE else (tandem_mgr.get_latest_pump_data() if tandem_mgr else None)
     if pump_data:
         estimated = estimate_pump_state(pump_data) if not DEMO_MODE else pump_data
-        await ws.send_json({"type": "pump_update", "data": _ts_to_epoch(estimated)})
+        await ws.send_json({"type": "pump_update", "data": estimated})
     elif tandem_mgr and not DEMO_MODE:
         # backend might still be fetching, retry after a delay
         async def retry_pump():
             await asyncio.sleep(5)
             pd = tandem_mgr.get_latest_pump_data() if tandem_mgr else None
             if pd:
-                estimated = _ts_to_epoch(estimate_pump_state(pd))
+                estimated = estimate_pump_state(pd)
                 try:
                     await ws.send_json({"type": "pump_update", "data": estimated})
                 except Exception:

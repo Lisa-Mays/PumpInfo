@@ -135,8 +135,8 @@ class TandemPoller:
         # Calculate intervals
         intervals = []
         for i in range(1, len(detections)):
-            t1 = datetime.fromisoformat(detections[i - 1].replace("Z", "+00:00"))
-            t2 = datetime.fromisoformat(detections[i].replace("Z", "+00:00"))
+            t1 = datetime.fromisoformat(detections[i - 1].replace("Z", "+00:00") if "Z" in detections[i - 1] else detections[i - 1])
+            t2 = datetime.fromisoformat(detections[i].replace("Z", "+00:00") if "Z" in detections[i] else detections[i])
             mins = (t2 - t1).total_seconds() / 60
             if 3 < mins < 240:
                 intervals.append(round(mins, 1))

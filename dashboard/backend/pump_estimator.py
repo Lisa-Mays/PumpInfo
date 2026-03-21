@@ -38,13 +38,8 @@ def _calculate_bolus_iob(recent_boluses: list, at_time: datetime) -> float:
         if not ts_str or units <= 0:
             continue
         try:
-            delivered_at = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-            # both should be tz-aware utc now
+            delivered_at = datetime.fromisoformat(ts_str)
             ref = at_time
-            if ref.tzinfo is None:
-                ref = ref.replace(tzinfo=timezone.utc)
-            if delivered_at.tzinfo is None:
-                delivered_at = delivered_at.replace(tzinfo=timezone.utc)
             age_minutes = (ref - delivered_at).total_seconds() / 60
             if age_minutes < 0:
                 age_minutes = 0
@@ -67,8 +62,8 @@ def estimate_pump_state(pump_state: dict) -> dict:
         return result
 
     try:
-        last_ts = datetime.fromisoformat(last_ts_str.replace("Z", "+00:00"))
-        now = datetime.now(timezone.utc)
+        last_ts = datetime.fromisoformat(last_ts_str)
+        now = datetime.now()
     except (ValueError, TypeError):
         return result
     elapsed_minutes = (now - last_ts).total_seconds() / 60

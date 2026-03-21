@@ -70,8 +70,8 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
   }));
 
 
-  const minVal = 50;
-  const maxVal = 200;
+  const minVal = 40;
+  const maxVal = 220;
   const tickGap = timeRange <= 3 ? 60 : timeRange <= 6 ? 80 : timeRange <= 12 ? 100 : 120;
   const axisColor = theme.vars['--text-muted'] || '#475569';
   const refHighColor = (theme.vars['--glucose-high'] || '#f97316') + '80';
@@ -99,7 +99,7 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
             <XAxis dataKey="timeLabel" stroke={axisColor} fontSize={10} tickLine={false} axisLine={false}
               interval="preserveStartEnd" minTickGap={tickGap} />
             <YAxis domain={[minVal, maxVal]} stroke={axisColor} fontSize={10} tickLine={false}
-              axisLine={false} tickCount={5} />
+              axisLine={false} ticks={[50, 70, 95, 140, 180, 220]} />
 
             <ReferenceLine y={DEFAULT_RANGES.high} stroke={refHighColor} strokeDasharray="6 3" />
             <ReferenceLine y={DEFAULT_RANGES.low} stroke={refHighColor} strokeDasharray="6 3" />

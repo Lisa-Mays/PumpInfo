@@ -23,8 +23,8 @@ export function parseTimestamp(ts: string | number | null | undefined): Date {
 
 export const DEFAULT_RANGES: GlucoseRange = {
   urgentLow: 55,
-  low: 69,
-  high: 181,
+  low: 70,
+  high: 180,
   urgentHigh: 250,
 };
 
