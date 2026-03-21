@@ -194,9 +194,17 @@ class TandemManager:
                 print(f"[Tandem] Switching to device {new_device_id} (most recent upload)")
             self.device_id = new_device_id
 
+            # api returns naive UTC timestamps, tag them so the frontend parses correctly
+            last_upload = best["lastUpload"]["lastUploadedAt"]
+            max_events = best["maxDateWithEvents"]
+            if last_upload and not last_upload.endswith("Z") and "+" not in last_upload:
+                last_upload += "Z"
+            if max_events and not max_events.endswith("Z") and "+" not in max_events:
+                max_events += "Z"
+
             return {
-                "lastUploadedAt": best["lastUpload"]["lastUploadedAt"],
-                "maxDateWithEvents": best["maxDateWithEvents"],
+                "lastUploadedAt": last_upload,
+                "maxDateWithEvents": max_events,
             }
         except Exception as e:
             print(f"[Tandem] Metadata error: {e}")
@@ -401,7 +409,14 @@ class TandemManager:
         # attach last upload time (when pump last had new data)
         meta = self.fetch_metadata()
         if meta and meta.get("maxDateWithEvents"):
-            state["lastUploadedAt"] = meta["maxDateWithEvents"]
+            ts_val = meta["maxDateWithEvents"]
+            # convert utc api timestamp to local for display
+            try:
+                from datetime import timezone as tz
+                utc_dt = datetime.fromisoformat(ts_val.replace("Z", "+00:00"))
+                state["lastUploadedAt"] = utc_dt.astimezone().isoformat()
+            except (ValueError, TypeError):
+                state["lastUploadedAt"] = ts_val
 
         self._pump_state = state
         return state

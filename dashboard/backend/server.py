@@ -316,7 +316,7 @@ async def tandem_test_fetch():
         if raw is None:
             return {
                 "error": "fetch_pump_events returned None",
-                "last_error": tandem_mgr._last_error,  # actual exception + traceback
+                "last_error": tandem_mgr._last_error,
                 "device_id": tandem_mgr.device_id,
                 "pumper_id": tandem_mgr.pumper_id,
                 "token_present": tandem_mgr.access_token is not None,
@@ -347,6 +347,36 @@ async def get_log(lines: int = 100):
         return {"lines": all_lines[-lines:], "total": len(all_lines), "path": str(LOG_PATH)}
     except Exception as e:
         return {"error": str(e)}
+
+@app.get("/tandem/tz-check")
+async def tandem_tz_check():
+    """diagnostic: shows how timestamps look on this platform."""
+    import time
+    now_naive = datetime.now()
+    now_aware = datetime.now().astimezone()
+    now_utc = datetime.now(timezone.utc)
+    # sample event timestamp if we have data
+    sample_ts = None
+    if tandem_mgr and tandem_mgr._last_events:
+        sample_ts = tandem_mgr._last_events[-1].get("timestamp")
+    # pump state timestamps
+    ps = tandem_mgr._pump_state if tandem_mgr else {}
+    return {
+        "platform": sys.platform,
+        "tz_name": time.tzname,
+        "utc_offset_hours": -time.timezone / 3600,
+        "dst_active": bool(time.daylight and time.localtime().tm_isdst),
+        "now_naive": now_naive.isoformat(),
+        "now_aware": now_aware.isoformat(),
+        "now_utc": now_utc.isoformat(),
+        "sample_event_ts": sample_ts,
+        "pump_lastEventTimestamp": ps.get("lastEventTimestamp"),
+        "pump_lastUploadedAt": ps.get("lastUploadedAt"),
+        "pump_lastBolus_ts": ps.get("lastBolus", {}).get("timestamp") if ps.get("lastBolus") else None,
+        "pump_iob": ps.get("iob"),
+        "pump_insulinRemaining": ps.get("insulinRemaining"),
+    }
+
 
 @app.post("/shutdown")
 async def shutdown_server():
