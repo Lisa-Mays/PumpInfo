@@ -33,9 +33,10 @@ export function Dashboard({
     try { localStorage.setItem('pumpdash_time_range', String(timeRange)); } catch {}
   }, [timeRange]);
 
+  // always fetch 24h so TIR/avg BG stay consistent regardless of chart range
   useEffect(() => {
-    onRequestHistory(timeRange);
-  }, [timeRange, onRequestHistory]);
+    onRequestHistory(24);
+  }, [onRequestHistory]);
 
   return (
     <div className="flex flex-col h-screen overflow-hidden" style={{ background: 'var(--bg-primary)' }}>

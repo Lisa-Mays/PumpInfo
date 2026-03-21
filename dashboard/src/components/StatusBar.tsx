@@ -41,7 +41,7 @@ export function TopBar({ history, iob, dailyCarbs }: Pick<Props, 'history' | 'io
   return (
     <div
       className="flex items-center gap-2.5 pr-4 py-3 border-b"
-      style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', paddingLeft: '40px' }}
+      style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', paddingLeft: '12px' }}
     >
       <Pill label="IOB" value={iob !== null ? `${iob}` : null} unit="U" accent />
       <Pill label="Avg BG" value={avgBG} unit="" />
@@ -73,7 +73,7 @@ export function BottomBar({ pumpStatus, lastBolus }: Pick<Props, 'pumpStatus' | 
   return (
     <div
       className="flex items-center gap-2.5 pr-4 py-3 border-t"
-      style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', paddingLeft: '40px' }}
+      style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', paddingLeft: '12px' }}
     >
       <Pill label="Last Bolus" value={bolusText} />
       {pumpStatus.activeExtendedBolus && (
@@ -100,11 +100,11 @@ export function BottomBar({ pumpStatus, lastBolus }: Pick<Props, 'pumpStatus' | 
       <Pill label="Battery" value={batteryText} />
 
       <div className="ml-auto flex items-center gap-3 text-sm" style={{ color: 'var(--text-muted)' }}>
-        <span>Last Charged: {chargeText}</span>
+        <span>Charged: {chargeText}</span>
         <span style={{ color: 'var(--border)' }}>|</span>
-        <span>Last Site Change: {siteText}</span>
+        <span>Site Changed: {siteText}</span>
         <span style={{ color: 'var(--border)' }}>|</span>
-        <span>Pump Data Last Uploaded: {uploadText}</span>
+        <span>Pump Data Retrieved: {uploadText}</span>
       </div>
     </div>
   );

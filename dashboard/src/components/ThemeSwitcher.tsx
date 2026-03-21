@@ -22,7 +22,7 @@ export function ThemeSwitcher() {
         const t = THEMES[id];
         return (
           <option key={id} value={id}>
-            {t.icon} {t.name}
+            {t.name}
           </option>
         );
       })}

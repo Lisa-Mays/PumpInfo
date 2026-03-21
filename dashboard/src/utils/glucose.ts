@@ -59,10 +59,13 @@ export function formatTimestamp(date: Date): string {
 }
 
 export function formatTimestampFull(date: Date): string {
-  return date.toLocaleString([], {
-    month: 'short', day: 'numeric',
-    hour: 'numeric', minute: '2-digit',
-  });
+  const m = date.getMonth() + 1;
+  const d = date.getDate();
+  const h = date.getHours();
+  const min = date.getMinutes().toString().padStart(2, '0');
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 || 12;
+  return `${m}/${d} ${h12}:${min} ${ampm}`;
 }
 
 /** Returns "Just now" / "1 minute ago" / "2 minutes ago" etc. */
