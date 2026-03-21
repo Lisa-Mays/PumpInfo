@@ -78,10 +78,13 @@ jobs:
           # patch tauri.conf.json
           cd dashboard/src-tauri
           sed -i.bak "s/\"version\": \".*\"/\"version\": \"$VERSION\"/" tauri.conf.json && rm -f tauri.conf.json.bak
+          # patch window title to include version
+          sed -i.bak "s/\"title\": \"PumpDash\"/\"title\": \"PumpDash $VERSION\"/" tauri.conf.json && rm -f tauri.conf.json.bak
           # patch Cargo.toml
           sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml && rm -f Cargo.toml.bak
           echo "Set version to $VERSION"
           grep '"version"' tauri.conf.json
+          grep '"title"' tauri.conf.json
           grep '^version' Cargo.toml
 
       - name: Set up Node.js

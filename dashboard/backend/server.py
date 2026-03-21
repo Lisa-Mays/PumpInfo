@@ -348,6 +348,47 @@ async def get_log(lines: int = 100):
     except Exception as e:
         return {"error": str(e)}
 
+@app.get("/tandem/carbs-debug")
+async def tandem_carbs_debug():
+    """show all carb events to diagnose overcounting."""
+    if not tandem_mgr or not tandem_mgr._last_events:
+        return {"error": "no events"}
+    from datetime import timezone as tz
+    today_local = datetime.now().date()
+    carb_events = []
+    total_today = 0
+    for evt in tandem_mgr._last_events:
+        if evt.get("name") != "LID_CARBS_ENTERED":
+            continue
+        ts = evt.get("timestamp", "")
+        carbs = evt.get("carbs", 0)
+        seq = evt.get("seqNum")
+        try:
+            evt_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            local_date = evt_dt.astimezone().date()
+            is_today = local_date == today_local
+        except Exception:
+            local_date = None
+            is_today = False
+        entry = {
+            "timestamp": ts,
+            "local_date": str(local_date),
+            "carbs": round(carbs),
+            "seqNum": seq,
+            "is_today": is_today,
+        }
+        carb_events.append(entry)
+        if is_today:
+            total_today += round(carbs)
+    return {
+        "today_local": str(today_local),
+        "total_carbs_today": total_today,
+        "total_carb_events": len(carb_events),
+        "today_carb_events": [e for e in carb_events if e["is_today"]],
+        "all_carb_events": carb_events,
+    }
+
+
 @app.get("/tandem/tz-check")
 async def tandem_tz_check():
     """diagnostic: shows how timestamps look on this platform."""

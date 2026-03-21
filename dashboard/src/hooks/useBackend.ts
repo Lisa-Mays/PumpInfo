@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { GlucoseReading, PumpStatus, BolusEvent, DexcomCredentials } from '../types/glucose';
+import { parseTimestamp } from '../utils/glucose';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
 const API_URL = 'http://127.0.0.1:8765';
@@ -32,7 +33,7 @@ function parseReading(raw: Record<string, unknown>): GlucoseReading | null {
     trend: raw.trend as GlucoseReading['trend'],
     trendArrow: raw.trendArrow as string,
     trendDescription: raw.trendDescription as string,
-    timestamp: new Date(raw.timestamp as string),
+    timestamp: parseTimestamp(raw.timestamp as string),
     isStale: raw.isStale as boolean,
   };
 }
@@ -44,15 +45,15 @@ function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
     activeExtendedBolus = {
       bolusid: ext.bolusid as number,
       units: ext.units as number,
-      timestamp: new Date(ext.timestamp as string),
+      timestamp: parseTimestamp(ext.timestamp as string),
     };
   }
   return {
     batteryPercent: (raw.batteryPercent as number) ?? null,
     insulinRemaining: (raw.insulinRemaining as number) ?? null,
-    lastChargeTime: raw.lastChargeTime ? new Date(raw.lastChargeTime as string) : null,
-    lastSiteChange: raw.lastSiteChange ? new Date(raw.lastSiteChange as string) : null,
-    lastUploadTime: raw.lastUploadedAt ? new Date(raw.lastUploadedAt as string) : null,
+    lastChargeTime: raw.lastChargeTime ? parseTimestamp(raw.lastChargeTime as string) : null,
+    lastSiteChange: raw.lastSiteChange ? parseTimestamp(raw.lastSiteChange as string) : null,
+    lastUploadTime: raw.lastUploadedAt ? parseTimestamp(raw.lastUploadedAt as string) : null,
     activeExtendedBolus,
   };
 }
@@ -63,7 +64,7 @@ function parseBolus(raw: Record<string, unknown> | null): BolusEvent | null {
     type: (raw.type as BolusEvent['type']) || 'standard',
     units: raw.units as number,
     carbs: (raw.carbs as number) ?? null,
-    timestamp: new Date(raw.timestamp as string),
+    timestamp: parseTimestamp(raw.timestamp as string),
   };
 }
 

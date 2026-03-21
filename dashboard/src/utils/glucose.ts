@@ -1,5 +1,27 @@
 import type { GlucoseReading, GlucoseRange, GlucoseZone } from '../types/glucose';
 
+// manual utc parser — bypasses new Date(string) which is broken on windows webview2
+// Date.UTC() is a pure math function, works identically on every js engine
+export function parseTimestamp(ts: string): Date {
+  if (!ts) return new Date(NaN);
+  const m = ts.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/);
+  if (!m) return new Date(ts);
+  const [, y, mo, d, h, mi, s] = m.map(Number);
+  // Z or +00:00 = UTC
+  if (ts.endsWith('Z') || ts.includes('+00:00')) {
+    return new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  }
+  // offset like -04:00
+  const off = ts.match(/([+-])(\d{2}):(\d{2})$/);
+  if (off) {
+    const sign = off[1] === '+' ? 1 : -1;
+    const offMs = sign * (Number(off[2]) * 60 + Number(off[3])) * 60000;
+    return new Date(Date.UTC(y, mo - 1, d, h, mi, s) - offMs);
+  }
+  // no tz info, treat as local
+  return new Date(y, mo - 1, d, h, mi, s);
+}
+
 export const DEFAULT_RANGES: GlucoseRange = {
   urgentLow: 55,
   low: 69,
