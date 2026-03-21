@@ -88,9 +88,34 @@ class TandemCreds(BaseModel):
     password: str
 
 
+def _ts_to_epoch(obj):
+    """recursively convert iso timestamp strings to epoch ms for the frontend.
+    new Date(number) works identically on every js engine. no parsing."""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if isinstance(v, str) and len(v) >= 19 and 'T' in v:
+                try:
+                    dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+                    out[k] = int(dt.timestamp() * 1000)
+                except (ValueError, TypeError):
+                    out[k] = v
+            elif isinstance(v, dict):
+                out[k] = _ts_to_epoch(v)
+            elif isinstance(v, list):
+                out[k] = [_ts_to_epoch(item) if isinstance(item, dict) else item for item in v]
+            else:
+                out[k] = v
+        return out
+    return obj
+
+
 # helpers
 async def broadcast(message: dict):
     """push to all ws clients. piggyback pump update on glucose updates."""
+    # convert timestamps to epoch ms so frontend never parses date strings
+    if message.get("data"):
+        message = {**message, "data": _ts_to_epoch(message["data"])}
     dead = []
     for ws in connected_clients:
         try:
@@ -238,7 +263,7 @@ async def tandem_status():
         return {"status": "disconnected"}
     meta = tandem_mgr.fetch_metadata()
     pump_data = tandem_mgr.get_latest_pump_data()
-    return {"status": "connected", "metadata": meta, "pump": pump_data}
+    return {"status": "connected", "metadata": meta, "pump": _ts_to_epoch(pump_data) if pump_data else None}
 
 @app.post("/tandem/sync")
 async def tandem_sync(days: int = 7):
@@ -260,7 +285,7 @@ async def tandem_sync(days: int = 7):
     events = decode_events(raw_data)
     pump_state = tandem_mgr.extract_pump_state(events)
     await broadcast({"type": "pump_update", "data": pump_state})
-    return {"status": "ok", "event_count": len(events), "pump": pump_state}
+    return {"status": "ok", "event_count": len(events), "pump": _ts_to_epoch(pump_state)}
 
 @app.get("/tandem/patterns")
 async def tandem_patterns():

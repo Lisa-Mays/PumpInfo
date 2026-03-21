@@ -33,7 +33,7 @@ function parseReading(raw: Record<string, unknown>): GlucoseReading | null {
     trend: raw.trend as GlucoseReading['trend'],
     trendArrow: raw.trendArrow as string,
     trendDescription: raw.trendDescription as string,
-    timestamp: parseTimestamp(raw.timestamp as string),
+    timestamp: parseTimestamp(raw.timestamp as string | number),
     isStale: raw.isStale as boolean,
   };
 }
@@ -45,15 +45,15 @@ function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
     activeExtendedBolus = {
       bolusid: ext.bolusid as number,
       units: ext.units as number,
-      timestamp: parseTimestamp(ext.timestamp as string),
+      timestamp: parseTimestamp(ext.timestamp as string | number),
     };
   }
   return {
     batteryPercent: (raw.batteryPercent as number) ?? null,
     insulinRemaining: (raw.insulinRemaining as number) ?? null,
-    lastChargeTime: raw.lastChargeTime ? parseTimestamp(raw.lastChargeTime as string) : null,
-    lastSiteChange: raw.lastSiteChange ? parseTimestamp(raw.lastSiteChange as string) : null,
-    lastUploadTime: raw.lastUploadedAt ? parseTimestamp(raw.lastUploadedAt as string) : null,
+    lastChargeTime: raw.lastChargeTime ? parseTimestamp(raw.lastChargeTime as string | number) : null,
+    lastSiteChange: raw.lastSiteChange ? parseTimestamp(raw.lastSiteChange as string | number) : null,
+    lastUploadTime: raw.lastUploadedAt ? parseTimestamp(raw.lastUploadedAt as string | number) : null,
     activeExtendedBolus,
   };
 }
@@ -64,7 +64,7 @@ function parseBolus(raw: Record<string, unknown> | null): BolusEvent | null {
     type: (raw.type as BolusEvent['type']) || 'standard',
     units: raw.units as number,
     carbs: (raw.carbs as number) ?? null,
-    timestamp: parseTimestamp(raw.timestamp as string),
+    timestamp: parseTimestamp(raw.timestamp as string | number),
   };
 }
 

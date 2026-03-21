@@ -1,24 +1,23 @@
 import type { GlucoseReading, GlucoseRange, GlucoseZone } from '../types/glucose';
 
-// manual utc parser — bypasses new Date(string) which is broken on windows webview2
-// Date.UTC() is a pure math function, works identically on every js engine
-export function parseTimestamp(ts: string): Date {
-  if (!ts) return new Date(NaN);
+// backend sends epoch ms (numbers) now. new Date(number) is bulletproof.
+// still handles strings as fallback for any edge cases.
+export function parseTimestamp(ts: string | number | null | undefined): Date {
+  if (ts == null) return new Date(NaN);
+  if (typeof ts === 'number') return new Date(ts);
+  // string fallback — manual parse with Date.UTC to avoid platform quirks
   const m = ts.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/);
   if (!m) return new Date(ts);
   const [, y, mo, d, h, mi, s] = m.map(Number);
-  // Z or +00:00 = UTC
   if (ts.endsWith('Z') || ts.includes('+00:00')) {
     return new Date(Date.UTC(y, mo - 1, d, h, mi, s));
   }
-  // offset like -04:00
   const off = ts.match(/([+-])(\d{2}):(\d{2})$/);
   if (off) {
     const sign = off[1] === '+' ? 1 : -1;
     const offMs = sign * (Number(off[2]) * 60 + Number(off[3])) * 60000;
     return new Date(Date.UTC(y, mo - 1, d, h, mi, s) - offMs);
   }
-  // no tz info, treat as local
   return new Date(y, mo - 1, d, h, mi, s);
 }
 
