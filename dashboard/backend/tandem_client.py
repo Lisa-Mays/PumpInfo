@@ -248,6 +248,17 @@ class TandemManager:
 
     def extract_pump_state(self, events: list[dict]) -> dict:
         """walk events and extract latest pump state."""
+        # deduplicate by sequence number (overlapping upload windows can repeat events)
+        seen = set()
+        deduped = []
+        for evt in events:
+            sn = evt.get("seqNum")
+            if sn is not None and sn in seen:
+                continue
+            if sn is not None:
+                seen.add(sn)
+            deduped.append(evt)
+        events = deduped
         self._last_events = events
         state = {
             "batteryPercent": None,
@@ -264,8 +275,8 @@ class TandemManager:
             "recentBoluses": [],  # last 5h of bolus deliveries for per-dose IOB decay
         }
 
-        # date prefix for carb comparison, works with any tz offset
-        today_prefix = datetime.now().strftime("%Y-%m-%d")
+        # local date for carb comparison (timestamps are utc, need local conversion)
+        today_local = datetime.now().date()
 
         # Walk events chronologically
         prev_battery_pct = None
@@ -331,9 +342,8 @@ class TandemManager:
                 last = state.get("lastBolus")
                 if last and ts and last.get("timestamp") and ext_size > 0:
                     try:
-                        from datetime import datetime as dt
-                        last_time = dt.fromisoformat(last["timestamp"])
-                        this_time = dt.fromisoformat(ts)
+                        last_time = datetime.fromisoformat(last["timestamp"].replace("Z", "+00:00"))
+                        this_time = datetime.fromisoformat(ts.replace("Z", "+00:00"))
                         if abs((this_time - last_time).total_seconds()) < 120:
                             state["lastBolus"] = {
                                 "units": round(last["units"] + ext_size, 2),
@@ -360,8 +370,13 @@ class TandemManager:
             elif name == "LID_CARBS_ENTERED":
                 carbs = evt.get("carbs", 0)
                 state["lastCarbs"] = {"carbs": round(carbs), "timestamp": ts}
-                if ts and ts[:10] == today_prefix:
-                    state["dailyCarbs"] += round(carbs)
+                if ts:
+                    try:
+                        evt_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                        if evt_dt.astimezone().date() == today_local:
+                            state["dailyCarbs"] += round(carbs)
+                    except (ValueError, TypeError):
+                        pass
 
             elif name == "LID_CANNULA_FILLED":
                 state["lastSiteChange"] = ts
@@ -393,12 +408,11 @@ class TandemManager:
             remaining = cartridge_fill_amount - total_used
             state["insulinRemaining"] = round(max(0, remaining), 1)
 
-        # Trim recentBoluses to last 5 hours (DIA window)
+        # trim recentBoluses to last 5 hours (DIA window)
         if state.get("lastEventTimestamp"):
-            from datetime import datetime as dt
             try:
-                last_evt = dt.fromisoformat(state["lastEventTimestamp"])
-                dia_cutoff = (last_evt - timedelta(hours=5)).isoformat()
+                last_evt = datetime.fromisoformat(state["lastEventTimestamp"].replace("Z", "+00:00"))
+                dia_cutoff = (last_evt - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 state["recentBoluses"] = [
                     b for b in state["recentBoluses"]
                     if b.get("timestamp", "") >= dia_cutoff
@@ -409,14 +423,7 @@ class TandemManager:
         # attach last upload time (when pump last had new data)
         meta = self.fetch_metadata()
         if meta and meta.get("maxDateWithEvents"):
-            ts_val = meta["maxDateWithEvents"]
-            # convert utc api timestamp to local for display
-            try:
-                from datetime import timezone as tz
-                utc_dt = datetime.fromisoformat(ts_val.replace("Z", "+00:00"))
-                state["lastUploadedAt"] = utc_dt.astimezone().isoformat()
-            except (ValueError, TypeError):
-                state["lastUploadedAt"] = ts_val
+            state["lastUploadedAt"] = meta["maxDateWithEvents"]
 
         self._pump_state = state
         return state

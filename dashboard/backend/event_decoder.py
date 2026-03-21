@@ -35,13 +35,13 @@ def decode_header(record):
     event_id = source_and_id & 0x0FFF
     timestamp_raw = read_uint32(record, 2)
     seq_num = read_uint32(record, 6)
-    # timezone-aware local time so isoformat() includes offset (e.g. -04:00)
-    # without the offset, Windows WebView2 parses the string as UTC
-    ts = datetime.datetime.fromtimestamp(TIMESTAMP_BASE + timestamp_raw, tz=datetime.timezone.utc).astimezone()
+    # utc with Z suffix — universally parsed by all js engines
+    # local time with offset (-04:00) breaks on windows webview2
+    ts = datetime.datetime.fromtimestamp(TIMESTAMP_BASE + timestamp_raw, tz=datetime.timezone.utc)
     return {
         "source": source,
         "event_id": event_id,
-        "timestamp": ts.isoformat(),
+        "timestamp": ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "seqNum": seq_num,
     }
 
