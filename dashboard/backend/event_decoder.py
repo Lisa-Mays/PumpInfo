@@ -35,9 +35,9 @@ def decode_header(record):
     event_id = source_and_id & 0x0FFF
     timestamp_raw = read_uint32(record, 2)
     seq_num = read_uint32(record, 6)
-    # pump stores local time seconds, not utc. fromtimestamp gives naive local time.
-    # frontend manual parser uses new Date(y,mo,d,h,m,s) which is local on all platforms.
-    ts = datetime.datetime.fromtimestamp(TIMESTAMP_BASE + timestamp_raw)
+    # pump stores local seconds. create naive datetime without any tz conversion.
+    # equivalent to the original utcfromtimestamp but without deprecation warning.
+    ts = datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=TIMESTAMP_BASE + timestamp_raw)
     return {
         "source": source,
         "event_id": event_id,

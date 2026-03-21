@@ -194,23 +194,10 @@ class TandemManager:
                 print(f"[Tandem] Switching to device {new_device_id} (most recent upload)")
             self.device_id = new_device_id
 
-            # api returns utc timestamps, convert to naive local to match event timestamps
-            last_upload = best["lastUpload"]["lastUploadedAt"]
-            max_events = best["maxDateWithEvents"]
-            try:
-                last_upload = datetime.fromisoformat(last_upload).replace(
-                    tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%dT%H:%M:%S")
-            except (ValueError, TypeError):
-                pass
-            try:
-                max_events = datetime.fromisoformat(max_events).replace(
-                    tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%dT%H:%M:%S")
-            except (ValueError, TypeError):
-                pass
-
+            # api timestamps are already local time, pass through as-is
             return {
-                "lastUploadedAt": last_upload,
-                "maxDateWithEvents": max_events,
+                "lastUploadedAt": best["lastUpload"]["lastUploadedAt"],
+                "maxDateWithEvents": best["maxDateWithEvents"],
             }
         except Exception as e:
             print(f"[Tandem] Metadata error: {e}")

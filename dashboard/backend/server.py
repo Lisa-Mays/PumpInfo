@@ -91,9 +91,7 @@ class TandemCreds(BaseModel):
 # helpers
 async def broadcast(message: dict):
     """push to all ws clients. piggyback pump update on glucose updates."""
-    # convert timestamps to epoch ms so frontend never parses date strings
-    if message.get("data"):
-        message = {**message, "data": message["data"]}
+
     dead = []
     for ws in connected_clients:
         try:
