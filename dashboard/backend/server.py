@@ -125,11 +125,11 @@ async def broadcast(message: dict):
     for ws in dead:
         connected_clients.remove(ws)
 
-    # Piggyback: when glucose updates fire (every 60s), also push estimated pump state
+    # piggyback: when glucose updates fire, also push estimated pump state
     if message.get("type") == "glucose_update" and not DEMO_MODE:
         pump_data = tandem_mgr.get_latest_pump_data() if tandem_mgr else None
         if pump_data:
-            estimated = estimate_pump_state(pump_data)
+            estimated = _ts_to_epoch(estimate_pump_state(pump_data))
             for ws in connected_clients:
                 try:
                     await ws.send_json({"type": "pump_update", "data": estimated})
@@ -475,20 +475,20 @@ async def websocket_endpoint(ws: WebSocket):
     print(f"[WS] Client connected ({len(connected_clients)} total)")
 
     if dexcom_poller:
-        state = dexcom_poller.get_current_state()
+        state = _ts_to_epoch(dexcom_poller.get_current_state())
         await ws.send_json({"type": "glucose_update", "data": state})
 
     pump_data = demo_pump_state if DEMO_MODE else (tandem_mgr.get_latest_pump_data() if tandem_mgr else None)
     if pump_data:
         estimated = estimate_pump_state(pump_data) if not DEMO_MODE else pump_data
-        await ws.send_json({"type": "pump_update", "data": estimated})
+        await ws.send_json({"type": "pump_update", "data": _ts_to_epoch(estimated)})
     elif tandem_mgr and not DEMO_MODE:
         # backend might still be fetching, retry after a delay
         async def retry_pump():
             await asyncio.sleep(5)
             pd = tandem_mgr.get_latest_pump_data() if tandem_mgr else None
             if pd:
-                estimated = estimate_pump_state(pd)
+                estimated = _ts_to_epoch(estimate_pump_state(pd))
                 try:
                     await ws.send_json({"type": "pump_update", "data": estimated})
                 except Exception:
