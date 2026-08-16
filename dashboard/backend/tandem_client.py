@@ -511,6 +511,9 @@ class TandemManager:
         chart_site_changes = []  # LID_CANNULA_FILLED timestamps
         basal_points = []  # (ts, u/h) from 279 plus suspend/resume synthesis
         last_basal_uh = None  # newest 279 rate in u/h, restored at resume
+        wizard_daily_carbs = 0  # carbs summed from 64 wizard messages (mobi path)
+        wizard_last_carbs = None
+        saw_carbs_entered = False  # any 48 events -> 48 owns the carb totals
 
         for evt in sorted_events:
             name = evt.get("name", "")
@@ -606,10 +609,19 @@ class TandemManager:
                     req = bolus_requests.setdefault(bid, {})
                     if evt.get("carbs") is not None:
                         req["carbs"] = evt["carbs"]
+                # the mobi never emits 48; its carbs live in the wizard's
+                # carbAmount. count these unless 48 events also appear
+                # (then 48 wins below to avoid double counting)
+                if name == "LID_BOLUS_REQ1" and evt.get("carbs"):
+                    carbs = evt["carbs"]
+                    wizard_last_carbs = {"carbs": round(carbs), "timestamp": ts}
+                    if ts and ts[:10] == today_prefix:
+                        wizard_daily_carbs += round(carbs)
 
             elif name == "LID_CARBS_ENTERED":
                 carbs = evt.get("carbs", 0)
                 state["lastCarbs"] = {"carbs": round(carbs), "timestamp": ts}
+                saw_carbs_entered = True
                 if ts and ts[:10] == today_prefix:
                     state["dailyCarbs"] += round(carbs)
 
@@ -711,6 +723,13 @@ class TandemManager:
         # stopped, none started yet); key stays absent in that case
         if cgm_start_ts is not None and cgm_start_seq > cgm_stop_seq:
             state["cgmSessionStart"] = cgm_start_ts
+
+        # mobi carb fallback: no 48 events in the window means the wizard
+        # messages are the only carb source
+        if not saw_carbs_entered:
+            state["dailyCarbs"] = wizard_daily_carbs
+            if wizard_last_carbs is not None:
+                state["lastCarbs"] = wizard_last_carbs
 
         # keep the newest 24h of cgm backup readings (288 at 5-min cadence)
         state["cgmReadings"] = state["cgmReadings"][-288:]
