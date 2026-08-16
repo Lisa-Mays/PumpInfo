@@ -89,20 +89,27 @@ def estimate_pump_state(pump_state: dict) -> dict:
             active_ext = None
 
     if pump_iob is not None and pump_iob > 0:
-        if recent_boluses:
-            # ratio method: per-dose curve from data time vs now, apply to pump's actual iob
-            bolus_iob_at_data = _calculate_bolus_iob(recent_boluses, last_ts)
-            bolus_iob_now = _calculate_bolus_iob(recent_boluses, now)
+        # the pump's iob includes insulin from control-iq elevated basal, not
+        # just boluses. split it: the bolus part decays on the curve, the
+        # remainder is basal-driven and control-iq actively maintains it, so
+        # hold it flat while basal is running. decaying the whole number at
+        # the tail speed of an old bolus collapses iob to near zero while the
+        # pump itself reports it rising.
+        bolus_iob_at_data = _calculate_bolus_iob(recent_boluses, last_ts) if recent_boluses else 0.0
+        bolus_iob_now = _calculate_bolus_iob(recent_boluses, now) if recent_boluses else 0.0
 
-            if bolus_iob_at_data > 0.01:
-                decay_ratio = bolus_iob_now / bolus_iob_at_data
-                estimated_iob = pump_iob * decay_ratio
-            else:
-                # no significant bolus iob, fall back to aggregate curve
-                estimated_iob = pump_iob * percent_effect_remaining(elapsed_minutes)
-        else:
-            # no bolus history, fall back to aggregate curve
-            estimated_iob = pump_iob * percent_effect_remaining(elapsed_minutes)
+        basal_component = max(0.0, pump_iob - bolus_iob_at_data)
+        if bolus_iob_at_data > pump_iob > 0:
+            # model overestimates the bolus part vs the pump's number; scale
+            # the projection down so we never exceed what the pump reported
+            bolus_iob_now *= pump_iob / bolus_iob_at_data
+
+        # while suspended (commanded rate 0) nothing replenishes basal iob,
+        # so let that part decay on the curve too
+        if pump_state.get("currentBasalRate") == 0.0:
+            basal_component *= percent_effect_remaining(elapsed_minutes)
+
+        estimated_iob = basal_component + bolus_iob_now
 
         # Active extended bolus: add the full amount (being delivered now)
         if active_ext:
