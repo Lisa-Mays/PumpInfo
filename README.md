@@ -2,7 +2,7 @@
 
 **A real-time desktop dashboard for Tandem Mobi + Dexcom G7.**
 
-My kiddo was diagnosed with Type 1 diabetes, and while we have some amazing technology to help manage it, I kept wishing for one simple thing: a screen in our house where I could see the information I care about most at a glance.
+My kiddo was diagnosed with Type 1 diabetes, and while we have some amazing technology to help manage it, I needed a way to see her pump and dexcom info without having to look at the app on her phone.
 
 What's her blood sugar? Which direction is it moving? How much insulin does she have on board? How much is left in the pump? Does it need to be charged? When did we last change her site?
 
