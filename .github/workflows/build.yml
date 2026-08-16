@@ -26,10 +26,10 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python 3.13
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.13'
 
@@ -46,7 +46,7 @@ jobs:
         run: pyinstaller --onefile --name pumpdash-backend server.py --hidden-import=uvicorn.logging --hidden-import=uvicorn.loops.auto --hidden-import=uvicorn.protocols.http.auto --hidden-import=uvicorn.protocols.websockets.auto --hidden-import=uvicorn.lifespan.on --hidden-import=pydexcom --hidden-import=pydexcom.const --hidden-import=pydexcom.errors --hidden-import=keyring.backends --hidden-import=keyring.backends.macOS --hidden-import=keyring.backends.Windows --hidden-import=demo_data --hidden-import=dexcom_client --hidden-import=tandem_client --hidden-import=tandem_poller --hidden-import=pump_estimator --hidden-import=event_decoder --hidden-import=secure_creds
 
       - name: Upload backend binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.artifact_name }}
           path: dashboard/backend/dist/${{ matrix.binary_name }}
@@ -69,7 +69,7 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set version from git tag
         shell: bash
@@ -90,7 +90,7 @@ jobs:
           grep '^version' Cargo.toml
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -100,7 +100,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Download backend binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: ${{ matrix.backend_artifact }}
           path: dashboard/src-tauri/binaries
@@ -133,14 +133,14 @@ jobs:
 
       - name: Upload macOS installer
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: PumpDash-macOS-Installer
           path: dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/macos/PumpDash-${{ env.VERSION }}-macOS.zip
 
       - name: Upload Windows installer
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: PumpDash-Windows-Installer
           path: dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
@@ -153,13 +153,13 @@ jobs:
       contents: write
     steps:
       - name: Download macOS installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: PumpDash-macOS-Installer
           path: release
 
       - name: Download Windows installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: PumpDash-Windows-Installer
           path: release
