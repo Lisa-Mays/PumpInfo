@@ -46,3 +46,9 @@ dashboard/backend/data/tandem_pattern.json
 # Logs
 *.log
 dashboard/src-tauri/Cargo.lock
+
+# Personal use files (never commit)
+commit.bat
+*.bat
+notes*.txt
+scratch*
