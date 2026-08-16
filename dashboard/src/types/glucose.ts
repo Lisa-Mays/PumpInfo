@@ -67,4 +67,5 @@ export interface PumpStatus {
   userMode?: 'standard' | 'sleep' | 'exercise';  // absent = unknown
   controlIq?: 'on' | 'off' | 'suspended';        // absent = unknown
   currentBasalRate?: number;  // commanded basal rate (u/h), 0 while suspended
+  cgmSessionStart?: Date;     // newest cgm session start; absent = unknown/stopped
 }

@@ -152,6 +152,9 @@ EVENT_MAP: dict = {
         "commandedRate": "commandedRate",
         "commandedRateSource": "commandedRateSource",
     }),
+    # cgm session started (g7 via pump), once per sensor ~every 10 days;
+    # pumpDateTime is the session start
+    394: ("LID_CGM_SESSION_STARTED", {"cgmTimestamp": "cgmTimestamp"}),
     # cgm reading as seen by the pump, ~every 5 min; glucose backup for
     # when the dexcom share feed is down (glucoseValueStatus 0 = valid)
     399: ("LID_CGM_READING", {
@@ -159,6 +162,8 @@ EVENT_MAP: dict = {
         "rate": "rate",
         "glucoseValueStatus": "glucoseValueStatus",
     }),
+    # cgm session stopped
+    447: ("LID_CGM_SESSION_STOPPED", {"sessionStopReason": "sessionStopReason"}),
 }
 # deliberately excluded: 63 (tubing filled) and 64 (bolus requested msg1);
 # the old pipeline never consumed them, and 64's carbAmount would double
@@ -400,6 +405,19 @@ class TandemManager:
             log.info(f"[Tandem] Fetching events {min_date} to {max_date}")
             payload = self._authorized_get(url).json()
             raw_events = payload.get("events") or []
+            # cgm sessions run ~10 days, longer than the main window, so the
+            # newest 394 is usually outside it; one extra request 12 days back
+            # for just 394/447, deduped by sequenceNumber against the overlap
+            cgm_min = (datetime.now(timezone.utc) - timedelta(days=12)).strftime("%Y-%m-%d")
+            cgm_url = (
+                f"{SRC}/api/reports/bff/pump-logs/{self.device_id}"
+                f"?pumperId={self.pumper_id}"
+                f"&startDate={cgm_min}T00:00:00Z&endDate={max_date}T23:59:59Z"
+                f"&eventIds=394,447"
+            )
+            cgm_raw = self._authorized_get(cgm_url).json().get("events") or []
+            seen_seq = {e.get("sequenceNumber") for e in raw_events}
+            raw_events += [e for e in cgm_raw if e.get("sequenceNumber") not in seen_seq]
             events = []
             for raw_evt in raw_events:
                 evt = normalize_pump_log_event(raw_evt)
@@ -469,6 +487,9 @@ class TandemManager:
         prime_since_fill = 0.0
         ciq_commanded_rate = None  # newest 279 commandedRate (milli-units/hour)
         pumping_suspended = False  # newest suspend (11) vs resume (12) wins
+        cgm_start_ts = None  # newest 394 timestamp (session start)
+        cgm_start_seq = -1
+        cgm_stop_seq = -1  # newest 447 seqNum
 
         for evt in sorted_events:
             name = evt.get("name", "")
@@ -599,6 +620,14 @@ class TandemManager:
                         "rate": evt.get("rate"),
                     })
 
+            elif name == "LID_CGM_SESSION_STARTED":
+                if ts:
+                    cgm_start_ts = ts
+                    cgm_start_seq = evt.get("seqNum") or 0
+
+            elif name == "LID_CGM_SESSION_STOPPED":
+                cgm_stop_seq = evt.get("seqNum") or 0
+
             elif name == "LID_CIQ_STATE":
                 # rollup: suspended beats everything, then on needs closed loop
                 # preferred with sufficient params. absent when no 230 in window
@@ -637,6 +666,11 @@ class TandemManager:
         # than inferring it from the battery-percent transition
         if charge_stopped_ts is not None:
             state["lastChargeTime"] = charge_stopped_ts
+
+        # newest session start wins unless a stop came after it (session
+        # stopped, none started yet); key stays absent in that case
+        if cgm_start_ts is not None and cgm_start_seq > cgm_stop_seq:
+            state["cgmSessionStart"] = cgm_start_ts
 
         # keep the newest 24h of cgm backup readings (288 at 5-min cadence)
         state["cgmReadings"] = state["cgmReadings"][-288:]

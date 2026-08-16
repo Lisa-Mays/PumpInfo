@@ -3,6 +3,7 @@ import { useState, useCallback } from 'react';
 export interface Settings {
   siteDisplay: 'last' | 'countdown';
   siteIntervalDays: number;  // 1-10
+  showLiveIndicator: boolean;
 }
 
 // only user-chosen values are persisted; absent keys fall back to defaults
@@ -42,6 +43,7 @@ export function useSettings(pumpIntervalDays?: number) {
   const settings: Settings = {
     siteDisplay: stored.siteDisplay === 'countdown' ? 'countdown' : 'last',
     siteIntervalDays: storedDays ?? (pumpIntervalDays != null ? clampDays(pumpIntervalDays) : 3),
+    showLiveIndicator: stored.showLiveIndicator === true,
   };
 
   return { settings, update };

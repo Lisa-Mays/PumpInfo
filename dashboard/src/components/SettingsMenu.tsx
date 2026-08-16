@@ -107,6 +107,15 @@ export function SettingsMenu({ settings, onUpdate }: Props) {
                 </select>
               </label>
             )}
+            <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: 'var(--text-primary)', marginTop: '4px' }}>
+              <input
+                type="checkbox"
+                checked={settings.showLiveIndicator}
+                onChange={e => onUpdate({ showLiveIndicator: e.target.checked })}
+                style={{ accentColor: 'var(--accent)' }}
+              />
+              Show Live indicator
+            </label>
           </div>
         </div>
       )}

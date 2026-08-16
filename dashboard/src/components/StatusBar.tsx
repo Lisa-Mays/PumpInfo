@@ -76,10 +76,12 @@ export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, ranges, s
         )}
         <SettingsMenu settings={settings} onUpdate={onUpdateSettings} />
         <ThemeSwitcher />
-        <div className="flex items-center gap-1.5">
-          <div className="w-2 h-2 rounded-full animate-pulse" style={{ background: statusColor, boxShadow: `0 0 6px ${statusColor}` }} />
-          <span className="text-sm" style={{ color: 'var(--text-muted)' }}>{statusLabel}</span>
-        </div>
+        {(status !== 'connected' || settings.showLiveIndicator) && (
+          <div className="flex items-center gap-1.5">
+            <div className="w-2 h-2 rounded-full" style={{ background: statusColor, boxShadow: `0 0 6px ${statusColor}` }} />
+            <span className="text-sm" style={{ color: 'var(--text-muted)' }}>{statusLabel}</span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -94,15 +96,29 @@ function formatDaysHours(totalHours: number): string {
   return `${h}h`;
 }
 
-function getSiteCountdown(lastSiteChange: Date | null, intervalDays: number): { text: string; overdue: boolean } {
-  if (!lastSiteChange) return { text: '---', overdue: false };
-  const due = lastSiteChange.getTime() + intervalDays * 24 * HOUR_MS;
+function getCountdown(due: number): { text: string; overdue: boolean } {
   const diff = due - Date.now();
   if (diff >= 0) {
     if (diff < HOUR_MS) return { text: 'soon', overdue: false };
     return { text: `in ${formatDaysHours(Math.floor(diff / HOUR_MS))}`, overdue: false };
   }
   return { text: `overdue ${formatDaysHours(Math.max(1, Math.floor(-diff / HOUR_MS)))}`, overdue: true };
+}
+
+function getSiteCountdown(lastSiteChange: Date | null, intervalDays: number): { text: string; overdue: boolean } {
+  if (!lastSiteChange) return { text: '---', overdue: false };
+  return getCountdown(lastSiteChange.getTime() + intervalDays * 24 * HOUR_MS);
+}
+
+// g7 session: 10 days plus a 12h grace period
+function getSensorCountdown(sessionStart: Date): { text: string; color?: string } {
+  const due = sessionStart.getTime() + 10 * 24 * HOUR_MS;
+  const past = Date.now() - due;
+  if (past <= 0) return { text: getCountdown(due).text };
+  if (past < 12 * HOUR_MS) {
+    return { text: `grace ${Math.max(1, Math.ceil((12 * HOUR_MS - past) / HOUR_MS))}h left`, color: 'var(--glucose-high)' };
+  }
+  return { text: 'expired', color: 'var(--glucose-urgent)' };
 }
 
 export function BottomBar({ pumpStatus, lastBolus, settings }: Pick<Props, 'pumpStatus' | 'lastBolus'> & { settings: Settings }) {
@@ -120,6 +136,7 @@ export function BottomBar({ pumpStatus, lastBolus, settings }: Pick<Props, 'pump
     ? getSiteCountdown(pumpStatus.lastSiteChange, settings.siteIntervalDays)
     : null;
   const uploadText = pumpStatus.lastUploadTime ? formatTimestampFull(pumpStatus.lastUploadTime) : '---';
+  const sensor = pumpStatus.cgmSessionStart ? getSensorCountdown(pumpStatus.cgmSessionStart) : null;
 
   return (
     <div
@@ -153,6 +170,12 @@ export function BottomBar({ pumpStatus, lastBolus, settings }: Pick<Props, 'pump
       <div className="ml-auto flex items-center gap-3 text-sm" style={{ color: 'var(--text-muted)' }}>
         <span>Charged: {chargeText}</span>
         <span style={{ color: 'var(--border)' }}>|</span>
+        {sensor && (
+          <>
+            <span style={sensor.color ? { color: sensor.color } : undefined}>Sensor: {sensor.text}</span>
+            <span style={{ color: 'var(--border)' }}>|</span>
+          </>
+        )}
         {siteCountdown ? (
           <span style={siteCountdown.overdue ? { color: 'var(--glucose-urgent)' } : undefined}>
             Site Change: {siteCountdown.text}

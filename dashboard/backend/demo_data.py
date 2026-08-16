@@ -158,6 +158,7 @@ def generate_demo_pump_state() -> dict:
         "insulinRemaining": round(random.uniform(80, 200), 1),
         "lastChargeTime": (now - timedelta(hours=random.randint(6, 36))).isoformat(),
         "lastSiteChange": (now - timedelta(hours=random.randint(12, 60))).isoformat(),
+        "cgmSessionStart": (now - timedelta(days=8)).isoformat(),
         "lastUploadedAt": (now - timedelta(minutes=random.randint(3, 20))).isoformat(),
         "lastBolus": {
             "units": round(random.uniform(0.5, 6.0), 2),
