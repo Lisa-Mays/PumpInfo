@@ -152,6 +152,13 @@ EVENT_MAP: dict = {
         "commandedRate": "commandedRate",
         "commandedRateSource": "commandedRateSource",
     }),
+    # cgm reading as seen by the pump, ~every 5 min; glucose backup for
+    # when the dexcom share feed is down (glucoseValueStatus 0 = valid)
+    399: ("LID_CGM_READING", {
+        "currentGlucoseDisplayValue": "glucose",
+        "rate": "rate",
+        "glucoseValueStatus": "glucoseValueStatus",
+    }),
 }
 # deliberately excluded: 63 (tubing filled) and 64 (bolus requested msg1);
 # the old pipeline never consumed them, and 64's carbAmount would double
@@ -437,6 +444,7 @@ class TandemManager:
             "lastEventTimestamp": None,
             "activeExtendedBolus": None,
             "recentBoluses": [],  # last 5h of bolus deliveries for per-dose IOB decay
+            "cgmReadings": [],  # pump-seen cgm readings, dexcom-outage backup
         }
 
         # timestamps are naive local, ts[:10] gives local date
@@ -573,6 +581,21 @@ class TandemManager:
             elif name == "LID_PUMPING_RESUMED":
                 pumping_suspended = False
 
+            elif name == "LID_CGM_READING":
+                # only valid (status 0), plausible readings; events are
+                # seqNum-sorted so the list stays chronological
+                val = evt.get("glucose")
+                if (
+                    ts
+                    and isinstance(val, (int, float)) and 20 <= val <= 500
+                    and evt.get("glucoseValueStatus") == 0
+                ):
+                    state["cgmReadings"].append({
+                        "value": int(val),
+                        "timestamp": ts,
+                        "rate": evt.get("rate"),
+                    })
+
             elif name == "LID_CIQ_STATE":
                 # rollup: suspended beats everything, then on needs closed loop
                 # preferred with sufficient params. absent when no 230 in window
@@ -611,6 +634,9 @@ class TandemManager:
         # than inferring it from the battery-percent transition
         if charge_stopped_ts is not None:
             state["lastChargeTime"] = charge_stopped_ts
+
+        # keep the newest 24h of cgm backup readings (288 at 5-min cadence)
+        state["cgmReadings"] = state["cgmReadings"][-288:]
 
         # live commanded rate from 279 (u/h), zeroed while suspended. only
         # improves the between-upload estimate and the displayed rate; the

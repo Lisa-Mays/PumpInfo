@@ -1,7 +1,7 @@
 // ws hook for backend connection. all data logic is in python.
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { GlucoseReading, PumpStatus, BolusEvent, DexcomCredentials, ConnectionStatus } from '../types/glucose';
+import type { GlucoseReading, PumpStatus, BolusEvent, DexcomCredentials, ConnectionStatus, GlucoseSource } from '../types/glucose';
 import { parseTimestamp } from '../utils/glucose';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
@@ -15,6 +15,7 @@ const PUMP_POLL_INTERVAL = 5000; // keep polling every 5s until pump data arrive
 interface BackendState {
   currentReading: GlucoseReading | null;
   glucoseHistory: GlucoseReading[];
+  glucoseSource: GlucoseSource;
   pumpStatus: PumpStatus;
   lastBolus: BolusEvent | null;
   iob: number | null;
@@ -63,6 +64,27 @@ function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
   };
 }
 
+// pump cgm backup reading ({value, timestamp, rate}) to GlucoseReading.
+// timestamps are naive pump-local strings, parseTimestamp treats them as
+// local time just like the other pump timestamps.
+function parsePumpCgmReading(raw: Record<string, unknown>): GlucoseReading | null {
+  if (!raw || raw.value == null) return null;
+  const timestamp = parseTimestamp(raw.timestamp as string | number);
+  if (isNaN(timestamp.getTime())) return null;
+  const value = raw.value as number;
+  const rate = (raw.rate as number) ?? 0;
+  const trend: GlucoseReading['trend'] = rate > 2 ? 'SingleUp' : rate < -2 ? 'SingleDown' : 'Flat';
+  return {
+    value,
+    mmolL: Math.round(value * 0.0555 * 10) / 10,
+    trend,
+    trendArrow: trend === 'SingleUp' ? '↑' : trend === 'SingleDown' ? '↓' : '→',
+    trendDescription: trend === 'SingleUp' ? 'Rising' : trend === 'SingleDown' ? 'Falling' : 'Steady',
+    timestamp,
+    isStale: Date.now() - timestamp.getTime() > 600000,
+  };
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : 'Connection failed';
 }
@@ -81,6 +103,7 @@ export function useBackend() {
   const [state, setState] = useState<BackendState>({
     currentReading: null,
     glucoseHistory: [],
+    glucoseSource: 'dexcom',
     pumpStatus: { batteryPercent: null, insulinRemaining: null, lastChargeTime: null, lastSiteChange: null, lastUploadTime: null, activeExtendedBolus: null },
     lastBolus: null,
     iob: null,
@@ -105,14 +128,37 @@ export function useBackend() {
   // apply a raw pump payload to state (shared by ws pump_update and http poll)
   const applyPumpData = useCallback((p: Record<string, unknown>) => {
     tandemConnectedRef.current = true;
-    setState(prev => ({
-      ...prev,
-      pumpStatus: parsePumpStatus(p),
-      lastBolus: parseBolus((p.lastBolus as Record<string, unknown> | null) ?? null),
-      iob: (p.iob as number | null) ?? null,
-      dailyCarbs: (p.dailyCarbs as number | null) ?? null,
-      tandemConnected: true,
-    }));
+    setState(prev => {
+      const next: BackendState = {
+        ...prev,
+        pumpStatus: parsePumpStatus(p),
+        lastBolus: parseBolus((p.lastBolus as Record<string, unknown> | null) ?? null),
+        iob: (p.iob as number | null) ?? null,
+        dailyCarbs: (p.dailyCarbs as number | null) ?? null,
+        tandemConnected: true,
+      };
+      // cgmReadings only rides the payload when the backend judged dexcom
+      // stale or absent; merge it in as the backup glucose source
+      const cgmRaw = p.cgmReadings as Record<string, unknown>[] | undefined;
+      const pumpReadings = (cgmRaw || [])
+        .map(parsePumpCgmReading)
+        .filter((r): r is GlucoseReading => r !== null);
+      if (pumpReadings.length > 0) {
+        // dedupe by timestamp, existing (dexcom) readings win
+        const byTime = new Map(prev.glucoseHistory.map(r => [r.timestamp.getTime(), r]));
+        for (const r of pumpReadings) {
+          if (!byTime.has(r.timestamp.getTime())) byTime.set(r.timestamp.getTime(), r);
+        }
+        next.glucoseHistory = [...byTime.values()]
+          .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+        const newest = pumpReadings[pumpReadings.length - 1];
+        if (!prev.currentReading || newest.timestamp.getTime() > prev.currentReading.timestamp.getTime()) {
+          next.currentReading = newest;
+          next.glucoseSource = 'pump';
+        }
+      }
+      return next;
+    });
   }, []);
 
   // poll http for pump data, retries every 5s until it arrives
@@ -187,6 +233,7 @@ export function useBackend() {
               .map((r: Record<string, unknown>) => parseReading(r))
               .filter(Boolean)
               .sort((a: GlucoseReading, b: GlucoseReading) => a.timestamp.getTime() - b.timestamp.getTime()),
+            glucoseSource: 'dexcom',  // real dexcom data takes back over
             dexcomConnected: true,
           }));
         }

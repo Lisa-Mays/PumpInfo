@@ -1,4 +1,4 @@
-import type { GlucoseReading, GlucoseRange, ConnectionStatus } from '../types/glucose';
+import type { GlucoseReading, GlucoseRange, ConnectionStatus, GlucoseSource } from '../types/glucose';
 import { getGlucoseColor, getTrendColor, getTimeSinceWithClock } from '../utils/glucose';
 import { useTheme } from '../themes/ThemeContext';
 import { useTick } from '../hooks/useTick';
@@ -9,9 +9,10 @@ interface Props {
   reading: GlucoseReading | null;
   status: ConnectionStatus;
   ranges?: GlucoseRange;
+  source?: GlucoseSource;
 }
 
-export function GlucoseDisplay({ reading, status, ranges }: Props) {
+export function GlucoseDisplay({ reading, status, ranges, source }: Props) {
   const { themeId } = useTheme();
   useTick(15000); // keep "N minutes ago" fresh
 
@@ -89,6 +90,11 @@ export function GlucoseDisplay({ reading, status, ranges }: Props) {
       <span className="text-[9px]" style={{ color: isStale ? STALE_COLOR : 'var(--text-muted)', opacity: isStale ? 0.8 : 0.6 }}>
         {clock}
       </span>
+      {source === 'pump' && (
+        <span className="text-[9px]" style={{ color: 'var(--text-muted)', opacity: 0.6 }}>
+          via pump
+        </span>
+      )}
     </div>
   );
 }

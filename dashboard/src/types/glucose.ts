@@ -31,6 +31,10 @@ export type GlucoseZone = 'urgentHigh' | 'high' | 'inRange' | 'low' | 'urgentLow
 
 export type ConnectionStatus = 'connected' | 'connecting' | 'error' | 'disconnected';
 
+// where the current reading came from: dexcom share feed, or the pump's
+// own cgm readings (backup used when dexcom is absent or stale)
+export type GlucoseSource = 'dexcom' | 'pump';
+
 export interface DexcomCredentials {
   username: string;
   password: string;

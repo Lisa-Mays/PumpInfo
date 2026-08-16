@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import type { GlucoseReading, PumpStatus, BolusEvent, ConnectionStatus } from '../types/glucose';
+import type { GlucoseReading, PumpStatus, BolusEvent, ConnectionStatus, GlucoseSource } from '../types/glucose';
 import { DEFAULT_RANGES } from '../utils/glucose';
 import { GlucoseDisplay } from './GlucoseDisplay';
 import { GlucoseChart, type TimeRange } from './GlucoseChart';
@@ -9,6 +9,7 @@ interface Props {
   currentReading: GlucoseReading | null;
   history: GlucoseReading[];
   status: ConnectionStatus;
+  glucoseSource: GlucoseSource;
   pumpStatus: PumpStatus;
   lastBolus: BolusEvent | null;
   iob: number | null;
@@ -18,7 +19,7 @@ interface Props {
 }
 
 export function Dashboard({
-  currentReading, history, status, pumpStatus,
+  currentReading, history, status, glucoseSource, pumpStatus,
   lastBolus, iob, dailyCarbs, onDisconnect, onRequestHistory,
 }: Props) {
   const [timeRange, setTimeRange] = useState<TimeRange>(() => {
@@ -52,7 +53,7 @@ export function Dashboard({
       <div className="flex flex-1 min-h-0">
         <div className="w-56 flex-shrink-0 flex flex-col" style={{ borderRight: '1px solid var(--border)', background: 'var(--bg-sidebar)' }}>
           <div className="flex-1 flex items-center justify-center px-2">
-            <GlucoseDisplay reading={currentReading} status={status} ranges={ranges} />
+            <GlucoseDisplay reading={currentReading} status={status} ranges={ranges} source={glucoseSource} />
           </div>
           <button onClick={onDisconnect}
             className="mx-3 mb-2 py-1 text-[10px] border border-transparent rounded transition-colors"

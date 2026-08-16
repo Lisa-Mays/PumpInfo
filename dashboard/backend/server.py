@@ -121,8 +121,38 @@ async def _in_executor(fn, *args):
     return await asyncio.get_running_loop().run_in_executor(None, lambda: fn(*args))
 
 
+def _dexcom_is_stale() -> bool:
+    """true when dexcom can't be trusted as the glucose source: no poller,
+    no reading yet, or the latest reading is older than 15 minutes."""
+    if dexcom_poller is None:
+        return True
+    current = dexcom_poller.get_current_state().get("current")
+    if not current or not current.get("timestamp"):
+        return True
+    try:
+        ts = datetime.fromisoformat(current["timestamp"])
+    except (ValueError, TypeError):
+        return True
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - ts) > timedelta(minutes=15)
+
+
+def _strip_cgm_if_dexcom_healthy(pump_data: Optional[dict]) -> Optional[dict]:
+    """drop the pump's cgm backup readings from an outgoing pump payload while
+    dexcom is healthy; they only matter when dexcom is absent or stale."""
+    if not pump_data or "cgmReadings" not in pump_data or _dexcom_is_stale():
+        return pump_data
+    out = dict(pump_data)
+    out.pop("cgmReadings", None)
+    return out
+
+
 async def broadcast(message: dict):
     """push to all ws clients. piggyback pump update on glucose updates."""
+
+    if message.get("type") == "pump_update":
+        message = {**message, "data": _strip_cgm_if_dexcom_healthy(message.get("data"))}
 
     async with _broadcast_lock:
         dead = []
@@ -140,7 +170,7 @@ async def broadcast(message: dict):
         if message.get("type") == "glucose_update" and not DEMO_MODE:
             pump_data = tandem_mgr.cached_pump_state() if tandem_mgr else None
             if pump_data:
-                estimated = estimate_pump_state(pump_data)
+                estimated = _strip_cgm_if_dexcom_healthy(estimate_pump_state(pump_data))
                 for ws in list(connected_clients):
                     try:
                         await ws.send_json({"type": "pump_update", "data": estimated})
@@ -292,7 +322,7 @@ async def tandem_status():
         return {"status": "disconnected"}
     meta = await _in_executor(tandem_mgr.fetch_metadata)
     pump_data = await _in_executor(tandem_mgr.get_latest_pump_data)
-    return {"status": "connected", "metadata": meta, "pump": pump_data}
+    return {"status": "connected", "metadata": meta, "pump": _strip_cgm_if_dexcom_healthy(pump_data)}
 
 @app.post("/tandem/sync")
 async def tandem_sync(days: int = 7):
@@ -499,14 +529,14 @@ async def websocket_endpoint(ws: WebSocket):
     )
     if pump_data:
         estimated = estimate_pump_state(pump_data) if not DEMO_MODE else pump_data
-        await ws.send_json({"type": "pump_update", "data": estimated})
+        await ws.send_json({"type": "pump_update", "data": _strip_cgm_if_dexcom_healthy(estimated)})
     elif tandem_mgr and not DEMO_MODE:
         # backend might still be fetching, retry after a delay
         async def retry_pump():
             await asyncio.sleep(5)
             pd = await _in_executor(tandem_mgr.get_latest_pump_data) if tandem_mgr else None
             if pd:
-                estimated = estimate_pump_state(pd)
+                estimated = _strip_cgm_if_dexcom_healthy(estimate_pump_state(pd))
                 try:
                     await ws.send_json({"type": "pump_update", "data": estimated})
                 except Exception:

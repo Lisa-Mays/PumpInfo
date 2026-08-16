@@ -69,6 +69,7 @@ export default function App() {
     <Dashboard
       currentReading={backend.currentReading}
       history={backend.glucoseHistory}
+      glucoseSource={backend.glucoseSource}
       status={backend.connectionStatus === 'connected' && backend.dexcomConnected ? 'connected' : backend.connectionStatus}
       pumpStatus={backend.pumpStatus}
       lastBolus={backend.lastBolus}
