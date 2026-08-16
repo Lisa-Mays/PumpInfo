@@ -61,7 +61,9 @@ def _token_expired(tok: str) -> bool:
 # names and legacy keys mirror what event_decoder.DECODERS produced from the
 # old binary feed, so extract_pump_state and the debug endpoints need zero
 # changes. the codes here double as the eventIds requested from pump-logs
-# (same set the old code requested via sorted(DECODERS)).
+# (same set the old code requested via sorted(DECODERS)). 34/35/271 are new
+# bff-only battery events with no binary-decoder counterpart; their ibc
+# fuel-gauge percent supersedes the liPoMV voltage-table estimate.
 EVENT_MAP: dict = {
     3: ("LID_BASAL_RATE_CHANGE", {
         "commandedBasalRate": "commandedbasalrate",
@@ -99,6 +101,8 @@ EVENT_MAP: dict = {
         "insulinVolume": "insulinVolume",  # plain units (observed 38)
         "v2Volume": "V2Volume",
     }),
+    34: ("LID_CHARGE_STARTED", {"ibc": "ibc", "liPoMV": "liPoMV"}),
+    35: ("LID_CHARGE_STOPPED", {"ibc": "ibc", "liPoMV": "liPoMV"}),
     36: ("LID_USB_CONNECTED", {}),
     37: ("LID_USB_DISCONNECTED", {}),
     48: ("LID_CARBS_ENTERED", {"carbAmount": "carbs", "carbs": "carbs"}),
@@ -114,6 +118,15 @@ EVENT_MAP: dict = {
         "dailyTotalBasal": "dailyTotalBasal",
         "lastBasalRate": "lastBasalRate",
         "iob": "iob",
+        "ibc": "ibc",
+        "abc": "abc",
+    }),
+    # ~hourly fuel-gauge report; ibc is the percent the pump itself displays
+    271: ("LID_BATTERY_STATUS", {
+        "ibc": "ibc",
+        "voltage": "voltage",
+        "remainingChargeCapacity": "remainingCapacity",
+        "fullChargeCapacity": "fullCapacity",
     }),
 }
 # deliberately excluded: 63 (tubing filled) and 64 (bolus requested msg1);
@@ -143,7 +156,8 @@ def normalize_pump_log_event(raw_evt: dict) -> Optional[dict]:
             evt[legacy_key] = props[api_key]
     if name == "LID_DAILY_BASAL":
         # liPoMV is battery millivolts, feeds the same lookup table the
-        # binary decoder used on its raw battery reading
+        # binary decoder used on its raw battery reading. only a fallback now:
+        # extract_pump_state prefers the fuel-gauge ibc when any event has it
         mv = props.get("liPoMV")
         if mv is not None:
             evt["batteryRaw"] = mv
@@ -401,6 +415,8 @@ class TandemManager:
         today_prefix = datetime.now().strftime("%Y-%m-%d")
 
         prev_battery_pct = None
+        latest_ibc = None  # newest fuel-gauge percent seen (events 34/35/81/271)
+        charge_stopped_ts = None  # newest LID_CHARGE_STOPPED timestamp
         sorted_events = sorted(events, key=lambda e: e.get("seqNum", 0))
 
         # insulin tracking: cartridge fill amount minus all delivery since fill
@@ -417,6 +433,13 @@ class TandemManager:
             name = evt.get("name", "")
             ts = evt.get("timestamp")
 
+            # ibc is the pump's own displayed percent; events are seqNum-sorted
+            # so the last one seen wins
+            if evt.get("ibc") is not None:
+                latest_ibc = evt["ibc"]
+            if name == "LID_CHARGE_STOPPED" and ts:
+                charge_stopped_ts = ts
+
             if name == "LID_DAILY_BASAL":
                 pct = evt.get("batteryPercentAppRounded")
                 state["batteryPercent"] = pct
@@ -425,6 +448,8 @@ class TandemManager:
                 state["lastBasalRate"] = evt.get("lastBasalRate")
                 state["lastEventTimestamp"] = ts
 
+                # <=95 to 100 transition walk, fallback for uploads without
+                # charge events (35 overrides after the loop)
                 if pct is not None and pct == 100:
                     if prev_battery_pct is not None and prev_battery_pct <= 95:
                         state["lastChargeTime"] = ts
@@ -521,6 +546,15 @@ class TandemManager:
                     bolus_since_fill = 0.0
                     basal_daily_peaks = {}
                     prime_since_fill = 0.0
+
+        # fuel-gauge ibc beats the hand-calibrated voltage table whenever any
+        # event in the window carried it (voltage path stays for old uploads)
+        if latest_ibc is not None:
+            state["batteryPercent"] = latest_ibc
+        # a charge-stopped event is a direct charge-completion signal, better
+        # than inferring it from the battery-percent transition
+        if charge_stopped_ts is not None:
+            state["lastChargeTime"] = charge_stopped_ts
 
         if cartridge_fill_amount > 0:
             total_basal = sum(basal_daily_peaks.values())
