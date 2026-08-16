@@ -58,6 +58,10 @@ function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
   };
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : 'Connection failed';
+}
+
 function parseBolus(raw: Record<string, unknown> | null): BolusEvent | null {
   if (!raw || raw.timestamp == null) return null;
   return {
@@ -217,7 +221,7 @@ export function useBackend() {
     };
   }, [applyPumpData, pollPumpData, requestHistory]);
 
-  const connectDexcom = useCallback(async (creds: DexcomCredentials) => {
+  const connectDexcom = useCallback(async (creds: DexcomCredentials): Promise<{ ok: boolean; error?: string }> => {
     try {
       const resp = await fetch(`${API_URL}/dexcom/connect`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -225,10 +229,10 @@ export function useBackend() {
       });
       if (!resp.ok) { const err = await resp.json(); throw new Error(err.detail || 'Connection failed'); }
       setState(prev => ({ ...prev, dexcomConnected: true, lastError: null }));
-      return true;
+      return { ok: true };
     } catch (err) {
-      setState(prev => ({ ...prev, lastError: err instanceof Error ? err.message : 'Connection failed' }));
-      return false;
+      setState(prev => ({ ...prev, lastError: errorMessage(err) }));
+      return { ok: false, error: errorMessage(err) };
     }
   }, []);
 
@@ -242,7 +246,7 @@ export function useBackend() {
     setState(prev => ({ ...prev, dexcomConnected: false, currentReading: null, glucoseHistory: [] }));
   }, []);
 
-  const connectTandem = useCallback(async (email: string, password: string) => {
+  const connectTandem = useCallback(async (email: string, password: string): Promise<{ ok: boolean; error?: string }> => {
     try {
       const resp = await fetch(`${API_URL}/tandem/connect`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -252,10 +256,10 @@ export function useBackend() {
       tandemConnectedRef.current = true;
       setState(prev => ({ ...prev, tandemConnected: true }));
       fetch(`${API_URL}/tandem/sync?days=3`, { method: 'POST' }).catch(() => {});
-      return true;
+      return { ok: true };
     } catch (err) {
-      setState(prev => ({ ...prev, lastError: err instanceof Error ? err.message : 'Connection failed' }));
-      return false;
+      setState(prev => ({ ...prev, lastError: errorMessage(err) }));
+      return { ok: false, error: errorMessage(err) };
     }
   }, []);
 

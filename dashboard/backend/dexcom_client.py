@@ -88,7 +88,7 @@ class DexcomPoller:
         except AccountError as e:
             msg = str(e).lower()
             if "password" in msg or "invalid" in msg:
-                raise ConnectionError("Incorrect Dexcom username or password. Use the same login as Dexcom Follow or the Dexcom app.")
+                raise ConnectionError("Incorrect Dexcom username or password. Make sure this is the account of the person wearing the sensor, not a Follow/caregiver account.")
             elif "not found" in msg or "account" in msg:
                 raise ConnectionError("Dexcom account not found. Check your username/email and make sure sharing is enabled in the Dexcom app.")
             else:

@@ -1,8 +1,7 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useBackend } from './hooks/useBackend';
-import { LoginScreen } from './components/LoginScreen';
+import { SetupWizard } from './components/SetupWizard';
 import { Dashboard } from './components/Dashboard';
-import type { DexcomCredentials } from './types/glucose';
 
 const API_URL = 'http://127.0.0.1:8765';
 const LOGIN_KEY = 'pumpdash_logged_in';
@@ -12,7 +11,6 @@ export default function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(() => {
     try { return localStorage.getItem(LOGIN_KEY) === '1'; } catch { return false; }
   });
-  const [submitting, setSubmitting] = useState(false);
 
   // On mount, check if backend already has active connections (survives page refresh).
   // Backend may still be starting, so retry every 2s until it responds or 20s pass.
@@ -37,21 +35,10 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  const handleConnect = useCallback(async (
-    dexcom: DexcomCredentials,
-    tandem?: { email: string; password: string }
-  ) => {
-    setSubmitting(true);
-    try {
-      const ok = await backend.connectDexcom(dexcom);
-      if (!ok) return;
-      if (tandem) await backend.connectTandem(tandem.email, tandem.password);
-      setIsLoggedIn(true);
-      try { localStorage.setItem(LOGIN_KEY, '1'); } catch {}
-    } finally {
-      setSubmitting(false);
-    }
-  }, [backend]);
+  const handleSetupComplete = useCallback(() => {
+    setIsLoggedIn(true);
+    try { localStorage.setItem(LOGIN_KEY, '1'); } catch {}
+  }, []);
 
   const handleDisconnect = useCallback(async () => {
     await backend.disconnectDexcom();
@@ -70,10 +57,10 @@ export default function App() {
 
   if (!loggedIn) {
     return (
-      <LoginScreen
-        onConnect={handleConnect}
-        error={backend.lastError}
-        isConnecting={submitting}
+      <SetupWizard
+        onConnectTandem={backend.connectTandem}
+        onConnectDexcom={backend.connectDexcom}
+        onComplete={handleSetupComplete}
       />
     );
   }
