@@ -6,7 +6,7 @@ My kiddo was diagnosed with Type 1 diabetes, and while we have some amazing tech
 
 What's her blood sugar? Which direction is it moving? How much insulin does she have on board? How much is left in the pump? Does it need to be charged? When did we last change her site?
 
-I couldn't find exactly what I wanted, so I built it. PumpDash started as a small Python project to bring her pump and CGM data together, and it has grown into a full cross-platform desktop application. The original goal hasn't changed: a small screen somewhere in the house that I can glance at and quickly see how she's doing.
+I couldn't find exactly what I wanted, so I built it. PumpDash started as a small Python project to bring her pump and CGM data together, and it has grown into a full cross-platform desktop application. I purchased a small 7 inch screen that sits below my regular monitors so when I'm at my computer (which is a large portion of the day!!) I can easily glance and see all the information I need quickly.
 
 PumpDash is an independent personal project. It is not affiliated with Tandem Diabetes Care or Dexcom, and it is not intended for medical decision-making.
 
