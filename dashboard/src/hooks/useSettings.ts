@@ -12,6 +12,7 @@ export interface Settings {
   siteDisplay: 'last' | 'countdown';
   siteIntervalDays: number;  // 1-10
   showLiveIndicator: boolean;
+  glanceMode: boolean;       // huge across-the-room layout
   overlays: OverlaySettings;
 }
 
@@ -53,6 +54,7 @@ export function useSettings(pumpIntervalDays?: number) {
     siteDisplay: stored.siteDisplay === 'countdown' ? 'countdown' : 'last',
     siteIntervalDays: storedDays ?? (pumpIntervalDays != null ? clampDays(pumpIntervalDays) : 3),
     showLiveIndicator: stored.showLiveIndicator === true,
+    glanceMode: stored.glanceMode === true,
     // all overlays default on; only an explicit false hides one
     overlays: {
       basal: stored.overlays?.basal !== false,

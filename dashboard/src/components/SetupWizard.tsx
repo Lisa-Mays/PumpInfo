@@ -59,15 +59,16 @@ function Checkmark({ size = 16 }: { size?: number }) {
 function VerifyButton({ phase, pendingLabel, disabled }: { phase: Phase; pendingLabel: string; disabled: boolean }) {
   return (
     <button type="submit" disabled={disabled || phase !== 'idle'}
-      className="w-full py-3 rounded-lg font-medium text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+      className="w-full py-3 rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
       style={{
         background: phase === 'success' ? 'var(--glucose-in-range)' : 'var(--accent)',
+        color: phase === 'success' ? '#fff' : 'var(--accent-contrast)',
         fontFamily: 'var(--font-body)',
         opacity: phase === 'success' ? 1 : undefined,
       }}>
       {phase === 'pending' ? (
         <span className="flex items-center justify-center gap-2">
-          <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+          <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
           {pendingLabel}
         </span>
       ) : phase === 'success' ? (
@@ -79,7 +80,11 @@ function VerifyButton({ phase, pendingLabel, disabled }: { phase: Phase; pending
 
 function ErrorBanner({ message }: { message: string }) {
   return (
-    <div className="p-3 rounded-lg text-sm" style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', color: '#f87171' }}>
+    <div className="p-3 rounded-lg text-sm" style={{
+      background: 'color-mix(in srgb, var(--status-danger) 10%, transparent)',
+      border: '1px solid color-mix(in srgb, var(--status-danger) 30%, transparent)',
+      color: 'var(--status-danger)',
+    }}>
       {message}
     </div>
   );
@@ -126,7 +131,7 @@ export function SetupWizard({ onConnectTandem, onConnectDexcom, onComplete }: Pr
   };
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', background: 'var(--bg-primary)' }}>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh' }}>
       <div style={{ width: '480px', maxWidth: '92vw' }}>
         <StepDots current={step} />
         <div key={step} className="wizard-step-in"
@@ -145,7 +150,7 @@ export function SetupWizard({ onConnectTandem, onConnectDexcom, onComplete }: Pr
               <p style={{ ...helperStyle, fontSize: '14px', marginTop: '12px' }}>Real-time dashboard for Dexcom G7 + Tandem Mobi</p>
               <button autoFocus onClick={() => goTo(1)}
                 className="transition-colors"
-                style={{ marginTop: '36px', padding: '12px 40px', borderRadius: '8px', border: 'none', cursor: 'pointer', fontWeight: 500, fontSize: '15px', color: '#fff', background: 'var(--accent)', fontFamily: 'var(--font-body)' }}>
+                style={{ marginTop: '36px', padding: '12px 40px', borderRadius: '8px', border: 'none', cursor: 'pointer', fontWeight: 500, fontSize: '15px', color: 'var(--accent-contrast)', background: 'var(--accent)', fontFamily: 'var(--font-body)' }}>
                 Get Started
               </button>
             </div>
@@ -216,7 +221,7 @@ export function SetupWizard({ onConnectTandem, onConnectDexcom, onComplete }: Pr
               <p style={{ ...helperStyle, fontSize: '14px', marginTop: '4px' }}>Data starts flowing within a minute.</p>
               <button autoFocus onClick={onComplete}
                 className="transition-colors"
-                style={{ marginTop: '32px', padding: '12px 40px', borderRadius: '8px', border: 'none', cursor: 'pointer', fontWeight: 500, fontSize: '15px', color: '#fff', background: 'var(--accent)', fontFamily: 'var(--font-body)' }}>
+                style={{ marginTop: '32px', padding: '12px 40px', borderRadius: '8px', border: 'none', cursor: 'pointer', fontWeight: 500, fontSize: '15px', color: 'var(--accent-contrast)', background: 'var(--accent)', fontFamily: 'var(--font-body)' }}>
                 Open Dashboard
               </button>
             </div>

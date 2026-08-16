@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react';
 import type { GlucoseReading, PumpStatus, BolusEvent, ConnectionStatus, GlucoseSource } from '../types/glucose';
 import { DEFAULT_RANGES } from '../utils/glucose';
+import { describeGlucose } from '../utils/summary';
 import { GlucoseDisplay } from './GlucoseDisplay';
 import { GlucoseChart, type TimeRange } from './GlucoseChart';
+import { GlanceView } from './GlanceView';
 import { TopBar, BottomBar } from './StatusBar';
 import { useSettings } from '../hooks/useSettings';
 
@@ -10,6 +12,9 @@ interface Props {
   currentReading: GlucoseReading | null;
   history: GlucoseReading[];
   status: ConnectionStatus;
+  wsStatus: ConnectionStatus;
+  dexcomConnected: boolean;
+  tandemConnected: boolean;
   glucoseSource: GlucoseSource;
   pumpStatus: PumpStatus;
   lastBolus: BolusEvent | null;
@@ -20,8 +25,8 @@ interface Props {
 }
 
 export function Dashboard({
-  currentReading, history, status, glucoseSource, pumpStatus,
-  lastBolus, iob, dailyCarbs, onDisconnect, onRequestHistory,
+  currentReading, history, status, wsStatus, dexcomConnected, tandemConnected,
+  glucoseSource, pumpStatus, lastBolus, iob, dailyCarbs, onDisconnect, onRequestHistory,
 }: Props) {
   const [timeRange, setTimeRange] = useState<TimeRange>(() => {
     try {
@@ -49,27 +54,52 @@ export function Dashboard({
     ...(pumpStatus.lowThreshold ? { low: pumpStatus.lowThreshold } : {}),
   };
 
+  // reading immediately before the current one (for the sidebar delta)
+  const previousReading = history.length >= 2 &&
+    currentReading &&
+    history[history.length - 1].timestamp.getTime() === currentReading.timestamp.getTime()
+    ? history[history.length - 2]
+    : history.length >= 1 && currentReading && history[history.length - 1].timestamp.getTime() < currentReading.timestamp.getTime()
+      ? history[history.length - 1]
+      : null;
+
+  const summary = describeGlucose(history, currentReading, iob);
+
+  if (settings.glanceMode) {
+    return (
+      <div className="h-screen overflow-hidden">
+        <GlanceView
+          reading={currentReading}
+          history={history}
+          iob={iob}
+          pumpStatus={pumpStatus}
+          ranges={ranges}
+          onExit={() => updateSettings({ glanceMode: false })}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="flex flex-col h-screen overflow-hidden" style={{ background: 'var(--bg-primary)' }}>
-      <TopBar history={history} iob={iob} dailyCarbs={dailyCarbs} pumpStatus={pumpStatus} ranges={ranges} status={status === 'error' ? 'disconnected' : status} settings={settings} onUpdateSettings={updateSettings} />
+    <div className="flex flex-col h-screen overflow-hidden">
+      <TopBar
+        history={history} iob={iob} dailyCarbs={dailyCarbs} pumpStatus={pumpStatus} ranges={ranges}
+        status={status === 'error' ? 'disconnected' : status}
+        wsStatus={wsStatus} dexcomConnected={dexcomConnected} tandemConnected={tandemConnected}
+        currentReading={currentReading}
+        settings={settings} onUpdateSettings={updateSettings} onDisconnect={onDisconnect}
+      />
 
       <div className="flex flex-1 min-h-0">
-        <div className="w-56 flex-shrink-0 flex flex-col" style={{ borderRight: '1px solid var(--border)', background: 'var(--bg-sidebar)' }}>
-          <div className="flex-1 flex items-center justify-center px-2">
-            <GlucoseDisplay reading={currentReading} status={status} ranges={ranges} source={glucoseSource} />
-          </div>
-          <button onClick={onDisconnect}
-            className="mx-3 mb-2 py-1 text-[10px] border border-transparent rounded transition-colors"
-            style={{ color: 'var(--text-muted)' }}
-            onMouseEnter={e => { e.currentTarget.style.color = 'var(--glucose-urgent)'; e.currentTarget.style.borderColor = 'var(--glucose-urgent)'; }}
-            onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)'; e.currentTarget.style.borderColor = 'transparent'; }}
-          >
-            Disconnect
-          </button>
+        <div
+          className="flex-shrink-0 flex items-center justify-center px-2"
+          style={{ width: 'clamp(176px, 19vw, 224px)', borderRight: '1px solid var(--border)', background: 'var(--bg-sidebar)' }}
+        >
+          <GlucoseDisplay reading={currentReading} previousReading={previousReading} status={status} ranges={ranges} source={glucoseSource} summary={summary} />
         </div>
 
-        <div className="flex-1 min-w-0" style={{ padding: '8px 12px 8px 8px' }}>
-          <div className="h-full rounded-xl" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', padding: '8px 12px 8px 8px' }}>
+        <div className="flex-1 min-w-0" style={{ padding: '10px 12px' }}>
+          <div className="h-full surface-card" style={{ padding: '10px 12px 8px 8px' }}>
             <GlucoseChart history={history} timeRange={timeRange} onTimeRangeChange={setTimeRange} ranges={ranges}
               chartEvents={pumpStatus.chartEvents} basalSeries={pumpStatus.basalSeries} overlays={settings.overlays} />
           </div>

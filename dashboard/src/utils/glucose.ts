@@ -35,22 +35,55 @@ export function getGlucoseZone(value: number, ranges = DEFAULT_RANGES): GlucoseZ
   return 'inRange';
 }
 
+/**
+ * Semantic, theme-aware zone colors. Highs are warm amber/orange, lows are
+ * red (Dexcom convention) so color alone distinguishes direction out of range.
+ */
 export function getGlucoseColor(value: number, ranges = DEFAULT_RANGES): string {
   const zone = getGlucoseZone(value, ranges);
   const colors: Record<GlucoseZone, string> = {
-    urgentHigh: '#ef4444',
-    high: '#f97316',
-    inRange: '#22c55e',
-    low: '#f97316',
-    urgentLow: '#ef4444',
+    urgentHigh: 'var(--glucose-urgent-high)',
+    high: 'var(--glucose-high)',
+    inRange: 'var(--glucose-in-range)',
+    low: 'var(--glucose-low)',
+    urgentLow: 'var(--glucose-urgent-low)',
   };
   return colors[zone];
 }
 
 export function getTrendColor(arrow: string): string {
-  if (['⇈', '↑', '↗'].includes(arrow)) return '#f97316';
-  if (['⇊', '↓', '↘'].includes(arrow)) return '#3b82f6';
-  return '#22c55e';
+  if (['⇈', '↑', '↗'].includes(arrow)) return 'var(--trend-rising)';
+  if (['⇊', '↓', '↘'].includes(arrow)) return 'var(--trend-falling)';
+  return 'var(--trend-steady)';
+}
+
+/** urgency tier for device/status values; drives calm→amber→red styling */
+export type StatusLevel = 'ok' | 'warn' | 'danger';
+
+export const STATUS_COLORS: Record<StatusLevel, string> = {
+  ok: 'var(--status-ok)',
+  warn: 'var(--status-warn)',
+  danger: 'var(--status-danger)',
+};
+
+export function getBatteryLevel(percent: number): StatusLevel {
+  if (percent <= 10) return 'danger';
+  if (percent <= 20) return 'warn';
+  return 'ok';
+}
+
+export function getInsulinLevel(units: number): StatusLevel {
+  if (units <= 10) return 'danger';
+  if (units <= 20) return 'warn';
+  return 'ok';
+}
+
+/** pump uploads roughly hourly; flag when uploads have clearly stopped */
+export function getUploadLevel(lastUpload: Date): StatusLevel {
+  const hrs = (Date.now() - lastUpload.getTime()) / 3600000;
+  if (hrs > 6) return 'danger';
+  if (hrs > 3) return 'warn';
+  return 'ok';
 }
 
 export function formatTimestamp(date: Date): string {
@@ -100,6 +133,18 @@ export function getTimeSinceWithClock(date: Date): { elapsed: string; clock: str
   }
 
   return { elapsed, clock, isStale };
+}
+
+/** compact relative time for status rows: "26m ago", "3h ago", "2d ago" */
+export function getTimeSinceShort(date: Date): string {
+  const mins = Math.floor((Date.now() - date.getTime()) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  const remH = hrs % 24;
+  return days < 3 && remH > 0 ? `${days}d ${remH}h ago` : `${days}d ago`;
 }
 
 export function calculateAverageBG(readings: GlucoseReading[]): number | null {

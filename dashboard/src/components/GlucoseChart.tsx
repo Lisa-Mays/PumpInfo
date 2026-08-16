@@ -1,4 +1,4 @@
-import { ResponsiveContainer, Line, Bar, XAxis, YAxis, ReferenceLine, Tooltip, ComposedChart } from 'recharts';
+import { ResponsiveContainer, Line, Area, XAxis, YAxis, ReferenceLine, ReferenceArea, Tooltip, ComposedChart, CartesianGrid } from 'recharts';
 import type { GlucoseReading, GlucoseRange, ChartEventMarker, BasalPoint } from '../types/glucose';
 import { getGlucoseColor, formatTimestamp, DEFAULT_RANGES } from '../utils/glucose';
 import { useTheme } from '../themes/ThemeContext';
@@ -18,28 +18,70 @@ interface Props {
 
 interface ChartPoint {
   timeLabel: string;
-  time: number;       // epoch ms, for overlay bucketing
+  time: number;       // epoch ms; numeric x-axis
   value: number;
   color: string;
   basalRate?: number; // most recent basal rate at-or-before this point
-  markerY?: number;   // constant, pins event markers near the chart top
+  laneY?: number;     // constant, centers event glyphs in the event lane
   markers?: ChartEventMarker[];
 }
 
 const TIME_RANGES: TimeRange[] = [3, 6, 12, 24];
+const HOUR_MS = 60 * 60 * 1000;
 
-function CustomDot(props: { cx?: number; cy?: number; payload?: ChartPoint; dotStyle?: string }) {
-  const { cx, cy, payload, dotStyle } = props;
+// every lane shares these so their plot areas align vertically
+const AXIS_WIDTH = 36;
+const LANE_MARGIN = { top: 0, right: 28, left: 0, bottom: 0 };
+
+/** clock-aligned tick positions: :00/:30 for 3h, hourly for 6h, etc. */
+function buildTimeTicks(cutoff: number, now: number, timeRange: TimeRange): number[] {
+  const stepMs = (timeRange <= 3 ? 0.5 : timeRange <= 6 ? 1 : timeRange <= 12 ? 2 : 4) * HOUR_MS;
+  const ticks: number[] = [];
+  const tzOffset = new Date(cutoff).getTimezoneOffset() * 60000;
+  let t = Math.ceil((cutoff - tzOffset) / stepMs) * stepMs + tzOffset;
+  for (; t <= now; t += stepMs) ticks.push(t);
+  return ticks;
+}
+
+function formatTick(ms: number, timeRange: TimeRange): string {
+  const d = new Date(ms);
+  if (timeRange <= 3) {
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  return d.toLocaleTimeString([], { hour: 'numeric' });
+}
+
+function CustomDot(props: { cx?: number; cy?: number; payload?: ChartPoint; dotStyle?: string; r?: number; latestTime?: number }) {
+  const { cx, cy, payload, dotStyle, r = 3, latestTime } = props;
   if (cx == null || cy == null || !payload) return null;
+  const isLatest = latestTime != null && payload.time === latestTime;
   if (dotStyle === 'diamond') {
+    const s = isLatest ? 5.5 : 4;
     return (
-      <polygon
-        points={`${cx},${cy - 4} ${cx + 4},${cy} ${cx},${cy + 4} ${cx - 4},${cy}`}
-        fill={payload.color}
-      />
+      <g>
+        <polygon
+          points={`${cx},${cy - s} ${cx + s},${cy} ${cx},${cy + s} ${cx - s},${cy}`}
+          fill={payload.color}
+        />
+        {isLatest && (
+          <polygon
+            points={`${cx},${cy - 9} ${cx + 9},${cy} ${cx},${cy + 9} ${cx - 9},${cy}`}
+            fill="none" stroke={payload.color} strokeWidth={1.25} opacity={0.6}
+          />
+        )}
+      </g>
     );
   }
-  return <circle cx={cx} cy={cy} r={3} fill={payload.color} stroke="none" />;
+  if (isLatest) {
+    // current reading: solid dot with a halo ring so the eye lands on "now"
+    return (
+      <g>
+        <circle cx={cx} cy={cy} r={8} fill="none" stroke={payload.color} strokeWidth={1.5} opacity={0.55} />
+        <circle cx={cx} cy={cy} r={4.5} fill={payload.color} stroke="none" />
+      </g>
+    );
+  }
+  return <circle cx={cx} cy={cy} r={r} fill={payload.color} stroke="none" />;
 }
 
 // original simple glyphs, ~12px, single accent-driven colors via css vars
@@ -71,7 +113,7 @@ function markerGlyph(m: ChartEventMarker) {
       );
     case 'suspend':
       return (
-        <g fill="var(--glucose-urgent)">
+        <g fill="var(--status-danger)">
           <rect x={3} y={1.5} width={2.2} height={9} rx={0.8} />
           <rect x={6.8} y={1.5} width={2.2} height={9} rx={0.8} />
         </g>
@@ -107,10 +149,33 @@ function CustomTooltip({ active, payload }: { active?: boolean; payload?: Array<
   if (!active || !payload?.[0]) return null;
   const data = payload[0].payload;
   return (
-    <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: '8px', padding: '6px 10px' }}>
-      <div className="text-lg font-semibold" style={{ color: data.color }}>{data.value} mg/dL</div>
-      <div className="text-xs" style={{ color: 'var(--text-muted)' }}>{data.timeLabel}</div>
+    <div style={{
+      background: 'var(--bg-elevated)',
+      border: '1px solid var(--border-strong)',
+      borderRadius: 'var(--radius-md)',
+      boxShadow: 'var(--shadow-pop)',
+      padding: '7px 11px',
+    }}>
+      <div className="text-base font-semibold tabular-nums" style={{ color: data.color }}>
+        {data.value} <span className="text-xs font-normal" style={{ color: 'var(--text-muted)' }}>mg/dL</span>
+      </div>
+      <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>{data.timeLabel}</div>
+      {data.basalRate != null && (
+        <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>basal {data.basalRate.toFixed(2)} U/h</div>
+      )}
     </div>
+  );
+}
+
+/** micro-caption in the lane's left axis gutter (which is otherwise empty) */
+function LaneLabel({ text }: { text: string }) {
+  return (
+    <span
+      className="absolute left-0 top-1/2 -translate-y-1/2 text-right text-[8px] uppercase tracking-wide select-none"
+      style={{ color: 'var(--text-muted)', width: AXIS_WIDTH - 6, opacity: 0.8 }}
+    >
+      {text}
+    </span>
   );
 }
 
@@ -118,13 +183,15 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange, ranges = D
   const { theme } = useTheme();
 
   // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
-  const cutoff = Date.now() - timeRange * 60 * 60 * 1000;
+  const now = Date.now();
+  const cutoff = now - timeRange * 60 * 60 * 1000;
   const filtered = history.filter(r => r.timestamp.getTime() >= cutoff);
+  const showBasal = !!overlays?.basal && !!basalSeries?.length;
 
   if (filtered.length === 0) {
     return (
       <div className="flex flex-col h-full">
-        <ChartHeader timeRange={timeRange} onTimeRangeChange={onTimeRangeChange} />
+        <ChartHeader timeRange={timeRange} onTimeRangeChange={onTimeRangeChange} showBasal={showBasal} />
         <div className="flex-1 flex items-center justify-center text-sm" style={{ color: 'var(--text-muted)' }}>
           No glucose data for this range
         </div>
@@ -137,11 +204,11 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange, ranges = D
     time: r.timestamp.getTime(),
     value: r.value,
     color: getGlucoseColor(r.value, ranges),
+    laneY: 0.5,
   }));
+  const latestTime = data[data.length - 1].time;
 
-  // basal band: bucket the series to the chart points, each point carries the
-  // most recent rate at-or-before its time (both lists are chronological)
-  const showBasal = !!overlays?.basal && !!basalSeries?.length;
+  // basal: each point carries the most recent rate at-or-before its time
   let maxBasal = 0;
   if (showBasal && basalSeries) {
     let bi = 0;
@@ -165,9 +232,8 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange, ranges = D
     : t === 'suspend' ? !!overlays?.suspends
     : !!overlays?.siteChanges;
   const visibleEvents = (chartEvents ?? []).filter(e => typeVisible(e.type) && e.t.getTime() >= cutoff);
-  const showMarkers = visibleEvents.length > 0;
-  if (showMarkers) {
-    for (const p of data) p.markerY = 0.93;
+  const showEvents = visibleEvents.length > 0;
+  if (showEvents) {
     for (const e of visibleEvents) {
       const t = e.t.getTime();
       let best = 0;
@@ -179,66 +245,117 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange, ranges = D
   }
 
   const values = data.map(d => d.value);
-  const minVal = values.length ? Math.min(40, ...values) : 40;
-  const maxVal = values.length ? Math.max(220, ...values) : 220;
-  const tickGap = timeRange <= 3 ? 60 : timeRange <= 6 ? 80 : timeRange <= 12 ? 100 : 120;
+  const minVal = Math.min(40, ...values);
+  const maxVal = Math.max(230, ...values);
+  const yMax = maxVal > 230 ? Math.ceil((maxVal + 10) / 10) * 10 : 230;
+
+  // y ticks: floor, thresholds, midpoint, ceiling — always meaningful lines
+  const mid = Math.round((ranges.low + ranges.high) / 2 / 5) * 5;
+  const yTicks = Array.from(new Set([40, ranges.low, mid, ranges.high, yMax])).sort((a, b) => a - b);
+
+  const timeTicks = buildTimeTicks(cutoff, now, timeRange);
+  const dotRadius = timeRange >= 12 ? 2 : 3;
   const axisColor = theme.vars['--text-muted'] || '#475569';
-  const refHighColor = (theme.vars['--glucose-high'] || '#f97316') + '80';
-  const refLowColor = (theme.vars['--glucose-low'] || '#3b82f6') + '80';
+  const xDomain: [number, number] = [cutoff, now];
 
   return (
     <div className="flex flex-col h-full">
-      <ChartHeader timeRange={timeRange} onTimeRangeChange={onTimeRangeChange} />
+      <ChartHeader timeRange={timeRange} onTimeRangeChange={onTimeRangeChange} showBasal={showBasal} />
+
+      {/* lane 1: glucose — the main event, gets all remaining height */}
       <div className="flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={data} margin={{ top: 5, right: 28, left: -10, bottom: 0 }} barCategoryGap={0} barGap={0}>
+          <ComposedChart data={data} margin={{ ...LANE_MARGIN, top: 5 }}>
             {theme.chartGlow && (
               <defs>
                 <filter id="chartGlow">
                   <feGaussianBlur stdDeviation="2" result="b" />
                   <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
                 </filter>
-                <linearGradient id="chartFillGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={theme.chartFill} stopOpacity={0.12} />
-                  <stop offset="100%" stopColor={theme.chartFill} stopOpacity={0} />
-                </linearGradient>
               </defs>
             )}
 
-            <XAxis dataKey="timeLabel" stroke={axisColor} fontSize={10} tickLine={false} axisLine={false}
-              interval="preserveStartEnd" minTickGap={tickGap} />
-            <YAxis domain={[minVal, maxVal]} stroke={axisColor} fontSize={10} tickLine={false}
-              axisLine={false} ticks={[50, 70, 95, 140, 180, 220]} />
+            <CartesianGrid horizontal vertical={false} stroke="var(--chart-grid)" />
 
-            <ReferenceLine y={ranges.high} stroke={refHighColor} strokeDasharray="6 3" />
-            <ReferenceLine y={ranges.low} stroke={refLowColor} strokeDasharray="6 3" />
+            <XAxis dataKey="time" type="number" scale="time" domain={xDomain} ticks={timeTicks} hide />
+            <YAxis
+              domain={[minVal, yMax]} ticks={yTicks} width={AXIS_WIDTH}
+              stroke={axisColor} fontSize={10} tickLine={false} axisLine={false}
+            />
 
-            <Tooltip content={<CustomTooltip />} />
+            <ReferenceArea y1={ranges.low} y2={ranges.high} fill="var(--chart-band)" stroke="none" ifOverflow="hidden" />
+            <ReferenceLine y={ranges.high} stroke="var(--glucose-high)" strokeOpacity={0.45} strokeDasharray="5 4" />
+            <ReferenceLine y={ranges.low} stroke="var(--glucose-low)" strokeOpacity={0.45} strokeDasharray="5 4" />
 
-            {/* basal band: domain 5x the max rate keeps it in the bottom fifth */}
-            {showBasal && <YAxis yAxisId="basal" orientation="right" hide domain={[0, Math.max(maxBasal, 0.1) * 5]} />}
-            {showBasal && (
-              <Bar yAxisId="basal" dataKey="basalRate" fill="var(--accent)" fillOpacity={0.35}
-                stroke="none" isAnimationActive={false} tooltipType="none" />
-            )}
+            <Tooltip content={<CustomTooltip />} cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1 }} />
 
             <Line
               type="monotone" dataKey="value"
-              stroke={theme.chartStroke}
-              strokeWidth={2}
-              dot={(props: Record<string, unknown>) => <CustomDot {...(props as { cx?: number; cy?: number; payload?: ChartPoint })} dotStyle={theme.dotStyle} />}
-              activeDot={{ r: 5, stroke: theme.chartStroke, strokeWidth: 2, fill: '#fff' }}
+              stroke="var(--chart-line)"
+              strokeWidth={1.75}
+              strokeOpacity={0.9}
+              dot={(props: Record<string, unknown>) => (
+                <CustomDot
+                  {...(props as { cx?: number; cy?: number; payload?: ChartPoint })}
+                  dotStyle={theme.dotStyle} r={dotRadius} latestTime={latestTime}
+                />
+              )}
+              activeDot={{ r: 5, stroke: 'var(--chart-line)', strokeWidth: 2, fill: 'var(--bg-elevated)' }}
               connectNulls
               filter={theme.chartGlow ? 'url(#chartGlow)' : undefined}
+              isAnimationActive={false}
             />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
 
-            {/* invisible line pinned near the top carries the event glyphs */}
-            {showMarkers && <YAxis yAxisId="marker" orientation="right" hide domain={[0, 1]} />}
-            {showMarkers && (
-              <Line yAxisId="marker" dataKey="markerY" stroke="none" isAnimationActive={false}
+      {/* lane 2: bolus/correction/suspend/site-change icons */}
+      {showEvents && (
+        <div className="relative flex-shrink-0" style={{ height: 26, borderTop: '1px solid var(--border)' }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={data} margin={LANE_MARGIN}>
+              <XAxis dataKey="time" type="number" scale="time" domain={xDomain} hide />
+              <YAxis domain={[0, 1]} width={AXIS_WIDTH} tick={false} tickLine={false} axisLine={false} />
+              <Line
+                dataKey="laneY" stroke="none" isAnimationActive={false}
                 dot={(props: Record<string, unknown>) => <MarkerDot {...(props as { cx?: number; cy?: number; payload?: ChartPoint })} />}
-                activeDot={false} tooltipType="none" />
-            )}
+                activeDot={false}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+          <LaneLabel text="Events" />
+        </div>
+      )}
+
+      {/* lane 3: basal delivery on its own track */}
+      {showBasal && (
+        <div className="relative flex-shrink-0" style={{ height: 44, borderTop: '1px solid var(--border)' }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={data} margin={{ ...LANE_MARGIN, top: 4 }}>
+              <XAxis dataKey="time" type="number" scale="time" domain={xDomain} hide />
+              <YAxis domain={[0, Math.max(maxBasal, 0.1) * 1.15]} width={AXIS_WIDTH} tick={false} tickLine={false} axisLine={false} />
+              <Area
+                dataKey="basalRate" type="stepAfter"
+                fill="var(--chart-basal)" fillOpacity={0.18}
+                stroke="var(--chart-basal)" strokeOpacity={0.5} strokeWidth={1}
+                isAnimationActive={false}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+          <LaneLabel text="Basal" />
+        </div>
+      )}
+
+      {/* time axis lane: always present, always aligned with the lanes above */}
+      <div className="flex-shrink-0" style={{ height: 22 }}>
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={data} margin={LANE_MARGIN}>
+            <XAxis
+              dataKey="time" type="number" scale="time" domain={xDomain}
+              ticks={timeTicks} tickFormatter={(ms: number) => formatTick(ms, timeRange)}
+              stroke={axisColor} fontSize={10} tickLine={false} axisLine={false}
+            />
+            <YAxis domain={[0, 1]} width={AXIS_WIDTH} tick={false} tickLine={false} axisLine={false} />
           </ComposedChart>
         </ResponsiveContainer>
       </div>
@@ -246,18 +363,23 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange, ranges = D
   );
 }
 
-function ChartHeader({ timeRange, onTimeRangeChange }: { timeRange: TimeRange; onTimeRangeChange: (r: TimeRange) => void }) {
+function LegendDot({ color }: { color: string }) {
+  return <span className="inline-block w-2 h-2 rounded-full" style={{ background: color }} />;
+}
+
+function ChartHeader({ timeRange, onTimeRangeChange, showBasal }: { timeRange: TimeRange; onTimeRangeChange: (r: TimeRange) => void; showBasal: boolean }) {
   return (
-    <div className="flex items-center justify-between mb-1 px-1">
+    <div className="flex items-center justify-between mb-1.5 px-1">
       <div className="flex items-center gap-1">
         {TIME_RANGES.map(r => (
           <button
             key={r}
             onClick={() => onTimeRangeChange(r)}
-            className="px-2 py-0.5 rounded text-[10px] font-medium transition-colors"
+            aria-pressed={r === timeRange}
+            className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer"
             style={{
               background: r === timeRange ? 'var(--pill-accent-bg)' : 'transparent',
-              color: r === timeRange ? 'var(--accent)' : 'var(--text-muted)',
+              color: r === timeRange ? 'var(--pill-accent-text)' : 'var(--text-muted)',
               border: r === timeRange ? '1px solid var(--pill-accent-border)' : '1px solid transparent',
             }}
           >
@@ -265,8 +387,16 @@ function ChartHeader({ timeRange, onTimeRangeChange }: { timeRange: TimeRange; o
           </button>
         ))}
       </div>
-      <div className="flex items-center gap-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-        <span>High/Low</span>
+      <div className="flex items-center gap-3 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+        <span className="flex items-center gap-1"><LegendDot color="var(--glucose-in-range)" /> In range</span>
+        <span className="flex items-center gap-1"><LegendDot color="var(--glucose-high)" /> High</span>
+        <span className="flex items-center gap-1"><LegendDot color="var(--glucose-low)" /> Low</span>
+        {showBasal && (
+          <span className="flex items-center gap-1">
+            <span className="inline-block w-3 h-2 rounded-[2px]" style={{ background: 'var(--chart-basal)', opacity: 0.35 }} />
+            Basal
+          </span>
+        )}
       </div>
     </div>
   );

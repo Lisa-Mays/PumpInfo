@@ -4,6 +4,8 @@ import type { Settings } from '../hooks/useSettings';
 interface Props {
   settings: Settings;
   onUpdate: (patch: Partial<Settings>) => void;
+  onDisconnect: () => void;
+  onShowHealth: () => void;
 }
 
 const DAY_OPTIONS = Array.from({ length: 10 }, (_, i) => i + 1);
@@ -16,8 +18,9 @@ const OVERLAY_OPTIONS = [
   ['siteChanges', 'Site changes'],
 ] as const;
 
-export function SettingsMenu({ settings, onUpdate }: Props) {
+export function SettingsMenu({ settings, onUpdate, onDisconnect, onShowHealth }: Props) {
   const [open, setOpen] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -39,7 +42,7 @@ export function SettingsMenu({ settings, onUpdate }: Props) {
   return (
     <div ref={rootRef} className="relative flex items-center">
       <button
-        onClick={() => setOpen(o => !o)}
+        onClick={() => { setConfirmDisconnect(false); setOpen(o => !o); }}
         aria-label="Settings"
         aria-expanded={open}
         className="flex items-center rounded-md transition-colors cursor-pointer"
@@ -61,13 +64,11 @@ export function SettingsMenu({ settings, onUpdate }: Props) {
           className="absolute right-0 rounded-xl"
           style={{
             top: 'calc(100% + 6px)',
-            width: '224px',
+            width: '232px',
             padding: '12px',
-            // layer the translucent card bg over the solid page bg so the
-            // popover stays opaque above the chart
-            background: 'linear-gradient(var(--bg-secondary), var(--bg-secondary)) var(--bg-primary)',
-            border: '1px solid var(--border)',
-            boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-strong)',
+            boxShadow: 'var(--shadow-pop)',
             zIndex: 50,
           }}
         >
@@ -136,6 +137,52 @@ export function SettingsMenu({ settings, onUpdate }: Props) {
                 {label}
               </label>
             ))}
+
+            <div style={{ height: '1px', background: 'var(--border)', margin: '8px 0 4px' }} />
+            <button
+              onClick={() => { setOpen(false); onShowHealth(); }}
+              className="text-left text-sm bg-transparent border-none cursor-pointer transition-colors"
+              style={{ color: 'var(--text-secondary)', padding: '2px 0' }}
+              onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-primary)'; }}
+              onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-secondary)'; }}
+            >
+              Connection health…
+            </button>
+            {confirmDisconnect ? (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>Sign out of accounts?</span>
+                <div className="flex gap-1.5">
+                  <button
+                    onClick={() => { setOpen(false); onDisconnect(); }}
+                    className="text-xs font-medium px-2 py-1 rounded-md cursor-pointer"
+                    style={{
+                      color: 'var(--status-danger)',
+                      background: 'color-mix(in srgb, var(--status-danger) 12%, transparent)',
+                      border: '1px solid color-mix(in srgb, var(--status-danger) 40%, transparent)',
+                    }}
+                  >
+                    Disconnect
+                  </button>
+                  <button
+                    onClick={() => setConfirmDisconnect(false)}
+                    className="text-xs px-2 py-1 rounded-md cursor-pointer bg-transparent"
+                    style={{ color: 'var(--text-muted)', border: '1px solid var(--border)' }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                onClick={() => setConfirmDisconnect(true)}
+                className="text-left text-sm bg-transparent border-none cursor-pointer transition-colors"
+                style={{ color: 'var(--text-secondary)', padding: '2px 0' }}
+                onMouseEnter={e => { e.currentTarget.style.color = 'var(--status-danger)'; }}
+                onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-secondary)'; }}
+              >
+                Disconnect accounts…
+              </button>
+            )}
           </div>
         </div>
       )}

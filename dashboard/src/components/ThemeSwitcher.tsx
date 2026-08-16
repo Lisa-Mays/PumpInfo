@@ -8,14 +8,14 @@ export function ThemeSwitcher() {
     <select
       value={themeId}
       onChange={e => setTheme(e.target.value as typeof themeId)}
-      className="text-[10px] font-medium rounded-md transition-colors cursor-pointer"
+      aria-label="Theme"
+      className="text-[11px] font-medium rounded-md transition-colors cursor-pointer"
       style={{
-        padding: '2px 6px',
+        padding: '3px 7px',
         background: 'var(--pill-accent-bg)',
         border: '1px solid var(--pill-accent-border)',
-        color: 'var(--accent)',
+        color: 'var(--pill-accent-text)',
         fontFamily: 'var(--font-body)',
-        outline: 'none',
       }}
     >
       {THEME_ORDER.map(id => {

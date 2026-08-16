@@ -1,6 +1,10 @@
 """
 pumpdash backend. fastapi + websocket for glucose + pump data.
 --demo flag for fake data. creds in os keychain.
+
+data sources are pluggable: the server only talks to the CGMProvider and
+PumpProvider interfaces (see providers/). dexcom share and tandem source are
+the implementations today; the demo simulator is just another provider.
 """
 
 # force utf-8 stdout/stderr on Windows so non-ASCII in print() never crashes
@@ -26,9 +30,11 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from demo_data import DemoGlucoseSimulator, generate_demo_pump_state
-from tandem_poller import TandemPoller, DemoTandemPoller
-from pump_estimator import estimate_pump_state
+from providers import (
+    CGMProvider, PumpProvider, TandemPumpProvider,
+    create_cgm_provider, create_pump_provider,
+)
+from tandem_poller import TandemPoller  # pattern-summary fallback before connect
 import secure_creds
 
 
@@ -86,14 +92,13 @@ log = logging.getLogger("pumpdash")
 DEMO_MODE = "--demo" in sys.argv or os.environ.get("PUMPDASH_DEMO") == "1"
 DEBUG_ENDPOINTS = os.environ.get("PUMPDASH_DEBUG") == "1"
 
-dexcom_poller = None
-tandem_mgr = None
-tandem_poller = None
+cgm: Optional[CGMProvider] = None
+pump: Optional[PumpProvider] = None
+pump_poller = None
 connected_clients: list[WebSocket] = []
-demo_pump_state: Optional[dict] = None
 
 _broadcast_lock = asyncio.Lock()
-_tandem_init_lock = asyncio.Lock()
+_pump_init_lock = asyncio.Lock()
 _background_tasks: set = set()
 
 
@@ -102,6 +107,11 @@ def _track_task(task):
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     return task
+
+
+def _tandem_mgr():
+    """underlying TandemManager for debug endpoints; None for other providers."""
+    return pump.mgr if isinstance(pump, TandemPumpProvider) else None
 
 
 # models
@@ -121,12 +131,12 @@ async def _in_executor(fn, *args):
     return await asyncio.get_running_loop().run_in_executor(None, lambda: fn(*args))
 
 
-def _dexcom_is_stale() -> bool:
-    """true when dexcom can't be trusted as the glucose source: no poller,
+def _cgm_is_stale() -> bool:
+    """true when the cgm can't be trusted as the glucose source: no provider,
     no reading yet, or the latest reading is older than 15 minutes."""
-    if dexcom_poller is None:
+    if cgm is None:
         return True
-    current = dexcom_poller.get_current_state().get("current")
+    current = cgm.get_current_state().get("current")
     if not current or not current.get("timestamp"):
         return True
     try:
@@ -138,10 +148,10 @@ def _dexcom_is_stale() -> bool:
     return (datetime.now(timezone.utc) - ts) > timedelta(minutes=15)
 
 
-def _strip_cgm_if_dexcom_healthy(pump_data: Optional[dict]) -> Optional[dict]:
+def _strip_cgm_if_healthy(pump_data: Optional[dict]) -> Optional[dict]:
     """drop the pump's cgm backup readings from an outgoing pump payload while
-    dexcom is healthy; they only matter when dexcom is absent or stale."""
-    if not pump_data or "cgmReadings" not in pump_data or _dexcom_is_stale():
+    the primary cgm is healthy; they only matter when it's absent or stale."""
+    if not pump_data or "cgmReadings" not in pump_data or _cgm_is_stale():
         return pump_data
     out = dict(pump_data)
     out.pop("cgmReadings", None)
@@ -152,7 +162,7 @@ async def broadcast(message: dict):
     """push to all ws clients. piggyback pump update on glucose updates."""
 
     if message.get("type") == "pump_update":
-        message = {**message, "data": _strip_cgm_if_dexcom_healthy(message.get("data"))}
+        message = {**message, "data": _strip_cgm_if_healthy(message.get("data"))}
 
     async with _broadcast_lock:
         dead = []
@@ -165,12 +175,13 @@ async def broadcast(message: dict):
             if ws in connected_clients:
                 connected_clients.remove(ws)
 
-        # piggyback: when glucose updates fire, also push estimated pump state
-        # (cached state only, never a network fetch from the event loop)
-        if message.get("type") == "glucose_update" and not DEMO_MODE:
-            pump_data = tandem_mgr.cached_pump_state() if tandem_mgr else None
+        # piggyback: when glucose updates fire, also push estimated pump state.
+        # cached state only, never a network fetch from the event loop.
+        # (providers whose cached_state() is None — the demo — opt out.)
+        if message.get("type") == "glucose_update" and pump is not None:
+            pump_data = pump.cached_state()
             if pump_data:
-                estimated = _strip_cgm_if_dexcom_healthy(estimate_pump_state(pump_data))
+                estimated = _strip_cgm_if_healthy(pump.estimate(pump_data))
                 for ws in list(connected_clients):
                     try:
                         await ws.send_json({"type": "pump_update", "data": estimated})
@@ -178,188 +189,154 @@ async def broadcast(message: dict):
                         pass
 
 
-async def _activate_tandem(mgr) -> Optional[dict]:
-    """install mgr as the active tandem manager, (re)start its poller, and
-    broadcast the first pump snapshot. caller must hold _tandem_init_lock."""
-    global tandem_mgr, tandem_poller
-    if tandem_mgr and tandem_mgr is not mgr:
+async def _activate_pump(provider: PumpProvider) -> Optional[dict]:
+    """install provider as the active pump source, (re)start its poller, and
+    broadcast the first pump snapshot. caller must hold _pump_init_lock."""
+    global pump, pump_poller
+    if pump and pump is not provider:
         try:
-            tandem_mgr.close()
+            pump.close()
         except Exception:
             pass
-    tandem_mgr = mgr
-    if tandem_poller:
-        tandem_poller.stop()
-    tandem_poller = TandemPoller(mgr, broadcast_fn=broadcast)
-    tandem_poller.start()
+    pump = provider
+    if pump_poller:
+        pump_poller.stop()
+    pump_poller = pump.create_poller(broadcast)
+    pump_poller.start()
 
     # fetch pump data now, don't wait for the 5-min poller
-    pump_data = await _in_executor(mgr.get_latest_pump_data)
+    pump_data = await pump.get_latest_state()
     if pump_data:
         await broadcast({"type": "pump_update", "data": pump_data})
     return pump_data
 
 
-# dexcom endpoints
+# cgm endpoints
 @app.get("/health")
 async def health():
     saved = secure_creds.has_saved_creds() if not DEMO_MODE else {"dexcom": True, "tandem": True}
     return {
         "status": "ok", "demo": DEMO_MODE,
-        "dexcom": dexcom_poller is not None,
-        "tandem": tandem_mgr is not None or demo_pump_state is not None,
-        "tandem_poller": tandem_poller is not None,
+        "dexcom": cgm is not None,
+        "tandem": pump is not None,
+        "tandem_poller": pump_poller is not None,
         "saved_creds": saved,
     }
 
 @app.post("/dexcom/connect")
 async def dexcom_connect(creds: DexcomCreds):
-    global dexcom_poller
-    if DEMO_MODE:
-        if dexcom_poller:
-            dexcom_poller.stop()
-        sim = DemoGlucoseSimulator()
-        dexcom_poller = sim
-        sim.start(callback=broadcast)
-        return {"status": "connected", "demo": True}
+    global cgm
     try:
-        from dexcom_client import DexcomPoller
-        poller = DexcomPoller(creds.username, creds.password, creds.region)
-        await poller.test_connection()
-        try:
-            secure_creds.save_dexcom_creds(creds.username, creds.password, creds.region)
-        except Exception as e:
-            log.warning(f"[Dexcom] Could not save credentials to keychain: {e}")
-        if dexcom_poller:
-            dexcom_poller.stop()
-        dexcom_poller = poller
-        dexcom_poller.start(callback=broadcast)
-        return {"status": "connected"}
+        provider = create_cgm_provider(DEMO_MODE, creds.username, creds.password, creds.region)
+        await provider.connect()
     except ConnectionError as e:
         raise HTTPException(status_code=401, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=401, detail=f"Could not connect to Dexcom: {e}")
 
+    if not DEMO_MODE:
+        try:
+            secure_creds.save_dexcom_creds(creds.username, creds.password, creds.region)
+        except Exception as e:
+            log.warning(f"[Dexcom] Could not save credentials to keychain: {e}")
+
+    if cgm:
+        cgm.stop()
+    cgm = provider
+    cgm.start(callback=broadcast)
+    return {"status": "connected", "demo": True} if DEMO_MODE else {"status": "connected"}
+
 @app.post("/dexcom/disconnect")
 async def dexcom_disconnect():
-    global dexcom_poller
-    if dexcom_poller:
-        dexcom_poller.stop()
-        dexcom_poller = None
+    global cgm
+    if cgm:
+        cgm.stop()
+        cgm = None
     return {"status": "disconnected"}
 
 @app.get("/dexcom/current")
 async def dexcom_current():
-    if not dexcom_poller:
+    if not cgm:
         return {"glucose": None, "status": "disconnected"}
-    return dexcom_poller.get_current_state()
+    return cgm.get_current_state()
 
 @app.post("/dexcom/history")
 async def dexcom_history(hours: int = 3):
     """fetch extended glucose history and push via ws."""
-    if not dexcom_poller:
+    if not cgm:
         return {"status": "disconnected"}
 
     hours = max(1, min(hours, 24))
-
-    if DEMO_MODE:
-        state = dexcom_poller.get_current_state(hours=hours)
-    else:
-        minutes = hours * 60
-        max_count = hours * 12
-        try:
-            readings = await _in_executor(
-                dexcom_poller.dexcom.get_glucose_readings, minutes, max_count
-            )
-            from dexcom_client import reading_to_dict
-            history = [reading_to_dict(r) for r in readings if r]
-            history.sort(key=lambda r: r["timestamp"] if r else "")
-            state = {**dexcom_poller.get_current_state(), "history": history}
-        except Exception as e:
-            log.warning(f"[Dexcom] Extended history error: {e}")
-            state = dexcom_poller.get_current_state()
+    state = await cgm.get_history_state(hours)
 
     await broadcast({"type": "glucose_update", "data": state})
     return {"status": "ok", "readings": len(state.get("history", []))}
 
 
-# tandem endpoints
+# pump endpoints
 @app.post("/tandem/connect")
 async def tandem_connect(creds: TandemCreds):
-    global tandem_poller, demo_pump_state
-
-    if DEMO_MODE:
-        demo_pump_state = generate_demo_pump_state()
-        await broadcast({"type": "pump_update", "data": demo_pump_state})
-        if not tandem_poller:
-            tandem_poller = DemoTandemPoller(broadcast_fn=broadcast)
-            tandem_poller.start()
-        return {"status": "connected", "demo": True}
-
-    async with _tandem_init_lock:
+    async with _pump_init_lock:
         try:
-            from tandem_client import TandemManager
-            mgr = TandemManager(creds.email, creds.password)
-            await _in_executor(mgr.authenticate)
-            try:
-                secure_creds.save_tandem_creds(creds.email, creds.password)
-            except Exception as e:
-                log.warning(f"[Tandem] Could not save credentials to keychain: {e}")
-
-            meta = await _in_executor(mgr.fetch_metadata)
-            await _activate_tandem(mgr)
-            return {"status": "connected", "metadata": meta}
+            provider = create_pump_provider(DEMO_MODE, creds.email, creds.password)
+            meta = await provider.connect()
         except ConnectionError as e:
             raise HTTPException(status_code=401, detail=str(e))
         except Exception as e:
             raise HTTPException(status_code=401, detail=f"Could not connect to Tandem: {e}")
 
+        if not DEMO_MODE:
+            try:
+                secure_creds.save_tandem_creds(creds.email, creds.password)
+            except Exception as e:
+                log.warning(f"[Tandem] Could not save credentials to keychain: {e}")
+
+        await _activate_pump(provider)
+        if DEMO_MODE:
+            return {"status": "connected", "demo": True}
+        return {"status": "connected", "metadata": meta}
+
 @app.get("/tandem/status")
 async def tandem_status():
-    if DEMO_MODE and demo_pump_state:
-        return {"status": "connected", "pump": demo_pump_state}
-    if not tandem_mgr:
+    if not pump:
         return {"status": "disconnected"}
-    meta = await _in_executor(tandem_mgr.fetch_metadata)
-    pump_data = await _in_executor(tandem_mgr.get_latest_pump_data)
-    return {"status": "connected", "metadata": meta, "pump": _strip_cgm_if_dexcom_healthy(pump_data)}
+    if DEMO_MODE:
+        return {"status": "connected", "pump": await pump.get_latest_state()}
+    meta = await pump.fetch_metadata()
+    pump_data = await pump.get_latest_state()
+    return {"status": "connected", "metadata": meta, "pump": _strip_cgm_if_healthy(pump_data)}
 
 @app.post("/tandem/sync")
 async def tandem_sync(days: int = 7):
-    global demo_pump_state
-    if DEMO_MODE:
-        demo_pump_state = generate_demo_pump_state()
-        await broadcast({"type": "pump_update", "data": demo_pump_state})
-        return {"status": "ok", "event_count": 42, "pump": demo_pump_state, "demo": True}
-
-    if not tandem_mgr:
+    if not pump:
         raise HTTPException(status_code=400, detail="Tandem not connected")
-    now = datetime.now(timezone.utc)
-    min_date = (now - timedelta(days=days)).strftime("%Y-%m-%d")
-    max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-    events = await _in_executor(tandem_mgr.fetch_pump_events, min_date, max_date)
-    if events is None:
-        raise HTTPException(status_code=500, detail="Failed to fetch pump events")
-    pump_state = await _in_executor(tandem_mgr.extract_pump_state, events)
+    try:
+        event_count, pump_state = await pump.sync(days)
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
     await broadcast({"type": "pump_update", "data": pump_state})
-    return {"status": "ok", "event_count": len(events), "pump": pump_state}
+    result = {"status": "ok", "event_count": event_count, "pump": pump_state}
+    if DEMO_MODE:
+        result["demo"] = True
+    return result
 
 @app.get("/tandem/patterns")
 async def tandem_patterns():
-    if DEMO_MODE:
-        return DemoTandemPoller.get_pattern_summary()
+    if pump:
+        return pump.pattern_summary()
     return TandemPoller.get_pattern_summary()
 
 if DEBUG_ENDPOINTS:
     @app.get("/tandem/debug")
     async def tandem_debug():
         """debug endpoint for tandem data issues."""
+        tandem_mgr = _tandem_mgr()
         debug = {
             "tandem_mgr_exists": tandem_mgr is not None,
             "tandem_mgr_authenticated": tandem_mgr.access_token is not None if tandem_mgr else False,
             "tandem_mgr_pumper_id": tandem_mgr.pumper_id if tandem_mgr else None,
             "tandem_mgr_device_id": tandem_mgr.device_id if tandem_mgr else None,
-            "poller_running": tandem_poller is not None,
+            "poller_running": pump_poller is not None,
             "has_keychain_creds": secure_creds.load_tandem_creds() is not None,
         }
         if tandem_mgr:
@@ -386,6 +363,7 @@ if DEBUG_ENDPOINTS:
     @app.get("/tandem/test-fetch")
     async def tandem_test_fetch():
         """test event fetch, return actual error if it fails."""
+        tandem_mgr = _tandem_mgr()
         if not tandem_mgr:
             return {"error": "Tandem not connected"}
         try:
@@ -429,6 +407,7 @@ if DEBUG_ENDPOINTS:
     @app.get("/tandem/carbs-debug")
     async def tandem_carbs_debug():
         """show all carb events to diagnose overcounting."""
+        tandem_mgr = _tandem_mgr()
         if not tandem_mgr or not tandem_mgr._last_events:
             return {"error": "no events"}
         today_prefix = datetime.now().strftime("%Y-%m-%d")
@@ -463,6 +442,7 @@ if DEBUG_ENDPOINTS:
     async def tandem_tz_check():
         """diagnostic: shows how timestamps look on this platform."""
         import time
+        tandem_mgr = _tandem_mgr()
         now_naive = datetime.now()
         now_aware = datetime.now().astimezone()
         now_utc = datetime.now(timezone.utc)
@@ -520,23 +500,21 @@ async def websocket_endpoint(ws: WebSocket):
     connected_clients.append(ws)
     log.info(f"[WS] Client connected ({len(connected_clients)} total)")
 
-    if dexcom_poller:
-        state = dexcom_poller.get_current_state()
+    if cgm:
+        state = cgm.get_current_state()
         await ws.send_json({"type": "glucose_update", "data": state})
 
-    pump_data = demo_pump_state if DEMO_MODE else (
-        await _in_executor(tandem_mgr.get_latest_pump_data) if tandem_mgr else None
-    )
+    pump_data = await pump.get_latest_state() if pump else None
     if pump_data:
-        estimated = estimate_pump_state(pump_data) if not DEMO_MODE else pump_data
-        await ws.send_json({"type": "pump_update", "data": _strip_cgm_if_dexcom_healthy(estimated)})
-    elif tandem_mgr and not DEMO_MODE:
+        estimated = pump.estimate(pump_data)
+        await ws.send_json({"type": "pump_update", "data": _strip_cgm_if_healthy(estimated)})
+    elif pump:
         # backend might still be fetching, retry after a delay
         async def retry_pump():
             await asyncio.sleep(5)
-            pd = await _in_executor(tandem_mgr.get_latest_pump_data) if tandem_mgr else None
+            pd = await pump.get_latest_state() if pump else None
             if pd:
-                estimated = _strip_cgm_if_dexcom_healthy(estimate_pump_state(pd))
+                estimated = _strip_cgm_if_healthy(pump.estimate(pd))
                 try:
                     await ws.send_json({"type": "pump_update", "data": estimated})
                 except Exception:
@@ -562,60 +540,59 @@ async def websocket_endpoint(ws: WebSocket):
 
 # startup/shutdown, wired through the lifespan context manager above
 async def startup():
-    global dexcom_poller, tandem_poller, demo_pump_state
+    global cgm, pump, pump_poller
 
     if DEMO_MODE:
         log.info("[Startup] DEMO MODE - simulated data")
-        sim = DemoGlucoseSimulator()
-        dexcom_poller = sim
-        sim.start(callback=broadcast)
-        demo_pump_state = generate_demo_pump_state()
-        tandem_poller = DemoTandemPoller(broadcast_fn=broadcast)
-        tandem_poller.start()
+        cgm = create_cgm_provider(demo=True)
+        cgm.start(callback=broadcast)
+        pump = create_pump_provider(demo=True)
+        await pump.connect()
+        pump_poller = pump.create_poller(broadcast)
+        pump_poller.start()
         return
 
     # Auto-connect from OS keychain
     dex_creds = secure_creds.load_dexcom_creds()
     if dex_creds:
         try:
-            from dexcom_client import DexcomPoller
-            poller = DexcomPoller(dex_creds["username"], dex_creds["password"], dex_creds.get("region", "us"))
-            await poller.test_connection()
-            dexcom_poller = poller
-            dexcom_poller.start(callback=broadcast)
+            provider = create_cgm_provider(
+                False, dex_creds["username"], dex_creds["password"], dex_creds.get("region", "us")
+            )
+            await provider.connect()
+            cgm = provider
+            cgm.start(callback=broadcast)
             log.info("[Startup] Dexcom auto-connected from keychain")
         except Exception as e:
             log.warning(f"[Startup] Dexcom auto-connect failed: {e}")
 
-    # start tandem in background so uvicorn accepts connections immediately
+    # start pump in background so uvicorn accepts connections immediately
     tan_creds = secure_creds.load_tandem_creds()
     if tan_creds:
-        async def tandem_background_init():
-            async with _tandem_init_lock:
+        async def pump_background_init():
+            async with _pump_init_lock:
                 try:
-                    from tandem_client import TandemManager
-                    mgr = TandemManager(tan_creds["email"], tan_creds["password"])
-                    # Run auth in thread so it doesn't block the event loop
-                    ok = await _in_executor(mgr.authenticate)
-                    if ok:
-                        log.info(f"[Startup] Tandem authenticated (device={mgr.device_id})")
-                        pump_data = await _activate_tandem(mgr)
-                        if pump_data:
-                            log.info(f"[Startup] Tandem data ready - battery={pump_data.get('batteryPercent')}% iob={pump_data.get('iob')}")
-                        else:
-                            log.info("[Startup] Tandem auth OK but no pump data - poller will retry")
+                    provider = create_pump_provider(False, tan_creds["email"], tan_creds["password"])
+                    await provider.connect()
+                    mgr = getattr(provider, "mgr", None)
+                    log.info(f"[Startup] Tandem authenticated (device={getattr(mgr, 'device_id', None)})")
+                    pump_data = await _activate_pump(provider)
+                    if pump_data:
+                        log.info(f"[Startup] Tandem data ready - battery={pump_data.get('batteryPercent')}% iob={pump_data.get('iob')}")
+                    else:
+                        log.info("[Startup] Tandem auth OK but no pump data - poller will retry")
                 except Exception as e:
                     log.error(f"[Startup] Tandem auto-connect failed: {e}", exc_info=True)
-        _track_task(asyncio.ensure_future(tandem_background_init()))
+        _track_task(asyncio.ensure_future(pump_background_init()))
 
 async def shutdown():
-    if dexcom_poller:
-        dexcom_poller.stop()
-    if tandem_poller:
-        tandem_poller.stop()
-    if tandem_mgr:
+    if cgm:
+        cgm.stop()
+    if pump_poller:
+        pump_poller.stop()
+    if pump:
         try:
-            tandem_mgr.close()
+            pump.close()
         except Exception:
             pass
 

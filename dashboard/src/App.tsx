@@ -71,6 +71,9 @@ export default function App() {
       history={backend.glucoseHistory}
       glucoseSource={backend.glucoseSource}
       status={backend.connectionStatus === 'connected' && backend.dexcomConnected ? 'connected' : backend.connectionStatus}
+      wsStatus={backend.connectionStatus}
+      dexcomConnected={backend.dexcomConnected}
+      tandemConnected={backend.tandemConnected}
       pumpStatus={backend.pumpStatus}
       lastBolus={backend.lastBolus}
       iob={backend.iob}
