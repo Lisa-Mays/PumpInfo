@@ -82,7 +82,7 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange, ranges = D
       <ChartHeader timeRange={timeRange} onTimeRangeChange={onTimeRangeChange} />
       <div className="flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={data} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
+          <ComposedChart data={data} margin={{ top: 5, right: 28, left: -10, bottom: 0 }}>
             {theme.chartGlow && (
               <defs>
                 <filter id="chartGlow">

@@ -65,8 +65,8 @@ export function Dashboard({
           </button>
         </div>
 
-        <div className="flex-1 p-2 min-w-0">
-          <div className="h-full rounded-xl p-2" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
+        <div className="flex-1 min-w-0" style={{ padding: '8px 12px 8px 8px' }}>
+          <div className="h-full rounded-xl" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', padding: '8px 12px 8px 8px' }}>
             <GlucoseChart history={history} timeRange={timeRange} onTimeRangeChange={setTimeRange} ranges={ranges} />
           </div>
         </div>
