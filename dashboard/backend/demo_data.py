@@ -8,7 +8,7 @@ import asyncio
 import random
 import math
 from datetime import datetime, timezone, timedelta
-from typing import Callable, Optional, Awaitable
+from typing import Callable, Optional
 
 TREND_ARROWS = {
     "DoubleUp": "⇈", "SingleUp": "↑", "FortyFiveUp": "↗",

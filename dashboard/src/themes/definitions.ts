@@ -3,7 +3,6 @@ export type ThemeId = 'glass' | 'neon' | 'cyberpunk' | 'retro';
 export interface ThemeDefinition {
   id: ThemeId;
   name: string;
-  icon: string;
   vars: Record<string, string>;
   chartStroke: string;
   chartFill: string;
@@ -21,7 +20,7 @@ const BASE_VARS = {
 
 export const THEMES: Record<ThemeId, ThemeDefinition> = {
   glass: {
-    id: 'glass', name: 'Glass', icon: '◆',
+    id: 'glass', name: 'Glass',
     vars: { ...BASE_VARS,
       '--bg-primary': '#0f172a', '--bg-secondary': 'rgba(255,255,255,0.05)',
       '--bg-card': 'rgba(255,255,255,0.08)', '--bg-sidebar': '#0d1425',
@@ -38,7 +37,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     scanlines: false, crtVignette: false,
   },
   neon: {
-    id: 'neon', name: 'Neon', icon: '◇',
+    id: 'neon', name: 'Neon',
     vars: { ...BASE_VARS,
       '--bg-primary': '#050510', '--bg-secondary': 'rgba(0,255,200,0.02)',
       '--bg-card': 'rgba(0,255,200,0.01)', '--bg-sidebar': '#050510',
@@ -56,7 +55,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     scanlines: false, crtVignette: false,
   },
   cyberpunk: {
-    id: 'cyberpunk', name: 'Cyber', icon: '▲',
+    id: 'cyberpunk', name: 'Cyber',
     vars: { ...BASE_VARS,
       '--bg-primary': '#07060d', '--bg-secondary': 'rgba(255,45,120,0.03)',
       '--bg-card': 'rgba(0,229,255,0.01)', '--bg-sidebar': '#07060d',
@@ -74,7 +73,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
     scanlines: false, crtVignette: false,
   },
   retro: {
-    id: 'retro', name: 'Retro', icon: '█',
+    id: 'retro', name: 'Retro',
     vars: { ...BASE_VARS,
       '--bg-primary': '#080808', '--bg-secondary': 'rgba(51,255,51,0.02)',
       '--bg-card': 'transparent', '--bg-sidebar': '#080808',

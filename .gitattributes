@@ -14,8 +14,19 @@
 *.css text
 *.html text
 *.sh text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.jsonl text
 
 # Binary
 *.png binary
 *.ico binary
 *.icns binary
+*.exe binary
+*.dmg binary
+*.msi binary
+*.woff2 binary
+
+# Generated files
+package-lock.json linguist-generated=true
+Cargo.lock linguist-generated=true

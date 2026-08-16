@@ -6,11 +6,12 @@ ported from get_mobi_events.py, same auth flow.
 import os
 import json
 import base64
+import logging
+import threading
 import urllib.parse
 import time
 import hashlib
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
 from typing import Optional
 
 import jwt
@@ -32,8 +33,7 @@ REDIR = "https://sso.tandemdiabetes.com/auth/callback"
 HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 JWT_LEEWAY_SECONDS = 300
 
-DATA_DIR = Path(__file__).parent / "data"
-
+log = logging.getLogger("pumpdash")
 
 REQUEST_TIMEOUT = 30  # prevents indefinite hangs on windows
 
@@ -64,9 +64,14 @@ class TandemManager:
         self._last_events: list[dict] = []
         self._pump_state: dict = {}
         self._last_error: Optional[str] = None
+        self._lock = threading.Lock()
 
     def authenticate(self, force: bool = False) -> bool:
         """pkce oauth login."""
+        with self._lock:
+            return self._authenticate_locked(force)
+
+    def _authenticate_locked(self, force: bool = False) -> bool:
         try:
             if not force and self.access_token and not _token_expired(self.access_token):
                 return True
@@ -130,7 +135,7 @@ class TandemManager:
                 )
 
             self.pumper_id = claims["pumperId"]
-            print(f"[Tandem] Authenticated. PumperId: {self.pumper_id}")
+            log.info(f"[Tandem] Authenticated. PumperId: {self.pumper_id}")
             return True
 
         except requests.HTTPError as e:
@@ -170,7 +175,7 @@ class TandemManager:
             data = resp.json()
 
             if not data:
-                print("[Tandem] Metadata returned empty")
+                log.warning("[Tandem] Metadata returned empty")
                 return None
 
             # Pick the device with the most recent upload (handles pump replacements)
@@ -186,12 +191,12 @@ class TandemManager:
                     best = device
 
             if not best:
-                print(f"[Tandem] No valid device found in {len(data)} device(s)")
+                log.warning(f"[Tandem] No valid device found in {len(data)} device(s)")
                 return None
 
             new_device_id = best.get("tconnectDeviceId")
             if new_device_id and new_device_id != self.device_id:
-                print(f"[Tandem] Switching to device {new_device_id} (most recent upload)")
+                log.info(f"[Tandem] Switching to device {new_device_id} (most recent upload)")
             self.device_id = new_device_id
 
             # api timestamps are already local time, pass through as-is
@@ -200,7 +205,7 @@ class TandemManager:
                 "maxDateWithEvents": best["maxDateWithEvents"],
             }
         except Exception as e:
-            print(f"[Tandem] Metadata error: {e}")
+            log.warning(f"[Tandem] Metadata error: {e}")
             return None
 
     def fetch_pump_events(self, min_date: str, max_date: str) -> Optional[bytes]:
@@ -225,18 +230,17 @@ class TandemManager:
         )
 
         try:
-            print(f"[Tandem] Fetching events {min_date} -> {max_date}")
+            log.info(f"[Tandem] Fetching events {min_date} -> {max_date}")
             # .content not .text -- .text uses cp1252 on windows which corrupts base64
             raw_bin = base64.b64decode(self._authorized_get(url).content)
-            print(f"[Tandem] Got {len(raw_bin)} bytes")
+            log.info(f"[Tandem] Got {len(raw_bin)} bytes")
             self._last_error = None
             return raw_bin
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
             self._last_error = f"{type(e).__name__}: {e}\n{tb}"
-            print(f"[Tandem] event fetch error: {e}")
-            print(tb)
+            log.error(f"[Tandem] event fetch error: {e}\n{tb}")
             return None
 
     def extract_pump_state(self, events: list[dict]) -> dict:
@@ -252,7 +256,8 @@ class TandemManager:
                 seen.add(sn)
             deduped.append(evt)
         events = deduped
-        self._last_events = events
+        with self._lock:
+            self._last_events = events
         state = {
             "batteryPercent": None,
             "insulinRemaining": None,
@@ -273,7 +278,7 @@ class TandemManager:
 
         # Walk events chronologically
         prev_battery_pct = None
-        sorted_events = sorted(events, key=lambda e: e.get("timestamp", ""))
+        sorted_events = sorted(events, key=lambda e: e.get("seqNum", 0))
 
         # Insulin tracking: cartridge fill amount minus all delivery since fill
         cartridge_fill_amount = 0.0
@@ -282,6 +287,7 @@ class TandemManager:
         basal_daily_peaks: dict[str, float] = {}  # day -> max dailyTotalBasal
         basal_at_fill_time = 0.0  # dailyTotalBasal at the moment of fill (pre-fill, old cartridge)
         last_seen_daily_basal = 0.0  # running tracker of the latest dailyTotalBasal value
+        last_seen_daily_basal_ts = None  # timestamp of that dailyTotalBasal event
         prime_since_fill = 0.0
 
         for evt in sorted_events:
@@ -291,7 +297,8 @@ class TandemManager:
             if name == "LID_DAILY_BASAL":
                 pct = evt.get("batteryPercentAppRounded")
                 state["batteryPercent"] = pct
-                state["iob"] = round(evt.get("iob", 0), 2) if evt.get("iob") else None
+                iob_val = evt.get("iob")
+                state["iob"] = round(iob_val, 2) if iob_val is not None else None
                 state["lastBasalRate"] = evt.get("lastBasalRate")
                 state["lastEventTimestamp"] = ts
 
@@ -304,6 +311,7 @@ class TandemManager:
                 # Track daily basal for insulin calculation
                 daily = evt.get("dailyTotalBasal", 0)
                 last_seen_daily_basal = daily
+                last_seen_daily_basal_ts = ts
                 if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
                     day = ts[:10]
                     basal_daily_peaks[day] = max(basal_daily_peaks.get(day, 0), daily)
@@ -377,8 +385,16 @@ class TandemManager:
                 if vol and float(vol) > 0:
                     cartridge_fill_amount = float(vol)
                     cartridge_fill_ts = ts
-                    # snapshot basal at fill time, everything before was old cartridge
-                    basal_at_fill_time = last_seen_daily_basal
+                    # snapshot basal at fill time, everything before was old cartridge.
+                    # only valid if the last dailyTotalBasal was seen on the fill's
+                    # calendar day; a stale value from a prior day would over-subtract.
+                    if (
+                        last_seen_daily_basal_ts and ts
+                        and last_seen_daily_basal_ts[:10] == ts[:10]
+                    ):
+                        basal_at_fill_time = last_seen_daily_basal
+                    else:
+                        basal_at_fill_time = 0.0
                     # Reset counters for new cartridge
                     bolus_since_fill = 0.0
                     basal_daily_peaks = {}
@@ -410,18 +426,28 @@ class TandemManager:
 
         # attach last upload time (when pump last had new data)
         meta = self.fetch_metadata()
-        if meta and meta.get("maxDateWithEvents"):
-            state["lastUploadedAt"] = meta["maxDateWithEvents"]
+        if meta and (meta.get("lastUploadedAt") or meta.get("maxDateWithEvents")):
+            state["lastUploadedAt"] = meta.get("lastUploadedAt") or meta["maxDateWithEvents"]
 
-        self._pump_state = state
+        with self._lock:
+            self._pump_state = state
         return state
+
+    def cached_pump_state(self) -> dict:
+        """copy of the last extracted pump state. never triggers a network fetch."""
+        with self._lock:
+            return dict(self._pump_state)
+
+    def close(self):
+        """release the underlying requests session."""
+        self.sess.close()
 
     def get_latest_pump_data(self) -> Optional[dict]:
         if self._pump_state:
             return self._pump_state
 
         # Try a quick sync if we have no data
-        print(f"[Tandem] No cached pump state, fetching fresh data (device_id={self.device_id})")
+        log.info(f"[Tandem] No cached pump state, fetching fresh data (device_id={self.device_id})")
         now = datetime.now(timezone.utc)
         min_date = (now - timedelta(days=7)).strftime("%Y-%m-%d")
         max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -429,7 +455,7 @@ class TandemManager:
         raw = self.fetch_pump_events(min_date, max_date)
         if raw:
             events = decode_events(raw)
-            print(f"[Tandem] Decoded {len(events)} events from device {self.device_id}")
+            log.info(f"[Tandem] Decoded {len(events)} events from device {self.device_id}")
             return self.extract_pump_state(events)
-        print(f"[Tandem] No event data returned for device {self.device_id}")
+        log.warning(f"[Tandem] No event data returned for device {self.device_id}")
         return None

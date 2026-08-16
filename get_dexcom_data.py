@@ -1,18 +1,26 @@
 import json
+import sys
 import requests
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 
-# Load credentials from dexcom_creds.json
-with open("dexcom_creds.json", "r", encoding="utf-8") as f:
-    creds = json.load(f)
-
-USERNAME = creds["username"]
-PASSWORD = creds["password"]
-ACCOUNT_NAME = "dexcom"  # Default for US
+USERNAME = None
+PASSWORD = None
 BASE_URL = "https://share2.dexcom.com/ShareWebServices/Services"
 
-# Mobile app Application ID 
+# Mobile app Application ID
 APPLICATION_ID = "d89443d2-327c-4a6f-89e5-496bbb0317db"
+
+def load_credentials():
+    # Load credentials from dexcom_creds.json
+    global USERNAME, PASSWORD
+    try:
+        with open("dexcom_creds.json", "r", encoding="utf-8") as f:
+            creds = json.load(f)
+    except FileNotFoundError:
+        print('Create dexcom_creds.json: {"username": "...", "password": "..."}')
+        sys.exit(1)
+    USERNAME = creds["username"]
+    PASSWORD = creds["password"]
 
 def create_session():
     login_url = f"{BASE_URL}/General/LoginPublisherAccountByName"
@@ -26,7 +34,7 @@ def create_session():
         "password": PASSWORD,
         "applicationId": APPLICATION_ID,
     }
-    response = requests.post(login_url, json=payload, headers=headers)
+    response = requests.post(login_url, json=payload, headers=headers, timeout=30)
     response.raise_for_status()
     return response.text.strip('"')
 
@@ -42,7 +50,7 @@ def get_latest_glucose(session_id):
         "minutes": 10,
         "maxCount": 1
     }
-    response = requests.post(fetch_url, json=payload, headers=headers)
+    response = requests.post(fetch_url, json=payload, headers=headers, timeout=30)
     response.raise_for_status()
     data = response.json()
 
@@ -53,8 +61,11 @@ def get_latest_glucose(session_id):
     value = g["Value"]
     trend = g["Trend"]
     dt_raw = g["WT"]
-    timestamp = int(dt_raw.split("(")[1].split(")")[0].split("+")[0])
-    time = datetime.fromtimestamp(timestamp / 1000, tz=timezone(timedelta(hours=-4)))
+    try:
+        timestamp = int(dt_raw.split("(")[1].split(")")[0].split("+")[0])
+    except (IndexError, ValueError):
+        return None  # Unparseable timestamp, skip this reading
+    time = datetime.fromtimestamp(timestamp / 1000)
 
     trend_map = {
         "DoubleUp": "rising quickly",
@@ -78,6 +89,7 @@ def get_latest_glucose(session_id):
     }
 
 def main():
+    load_credentials()
     try:
         session_id = create_session()
         reading = get_latest_glucose(session_id)

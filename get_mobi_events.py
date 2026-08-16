@@ -10,9 +10,8 @@ from jwt.algorithms import RSAAlgorithm
 from jwt import exceptions as jwt_exceptions
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from input_helpers import load_creds, save_creds, prompt_credentials
+from input_helpers import load_creds, save_creds, prompt_credentials, prompt_date_range
 
-CREDS_FILE = "tandem_creds.json"
 LOGIN = "https://tdcservices.tandemdiabetes.com/accounts/api/login"
 AUTH = "https://tdcservices.tandemdiabetes.com/accounts/api/connect/authorize"
 TOKEN = "https://tdcservices.tandemdiabetes.com/accounts/api/connect/token"
@@ -53,15 +52,15 @@ def token_not_yet_valid(tok: str) -> bool:
 
 def _authorized_request(sess: requests.Session, creds: dict, method: str, url: str, **kwargs) -> requests.Response:
     """Make an authorized request; on 401, force re-login once and retry."""
-    headers = kwargs.pop("headers", {})
-    headers = {**HDR, **headers, "Authorization": f"Bearer {creds['access_token']}"}
-    resp = sess.request(method, url, headers=headers, **kwargs)
+    req_headers = kwargs.pop("headers", {})
+    headers = {**HDR, **req_headers, "Authorization": f"Bearer {creds['access_token']}"}
+    resp = sess.request(method, url, headers=headers, timeout=30, **kwargs)
     if resp.status_code == 401:
         refreshed = ensure_login(sess, creds, force=True)
         if not refreshed:
             resp.raise_for_status()
-        headers = {**HDR, **kwargs.get("headers", {}), "Authorization": f"Bearer {refreshed['access_token']}"}
-        resp = sess.request(method, url, headers=headers, **kwargs)
+        headers = {**HDR, **req_headers, "Authorization": f"Bearer {refreshed['access_token']}"}
+        resp = sess.request(method, url, headers=headers, timeout=30, **kwargs)
     resp.raise_for_status()
     return resp
 
@@ -80,6 +79,7 @@ def ensure_login(sess: requests.Session, creds: dict | None, force: bool = False
             LOGIN,
             json={"username": creds["email"], "password": creds["password"]},
             headers={**HDR, "Referer": AUTH},
+            timeout=30,
         ).raise_for_status()
 
         # PKCE
@@ -91,8 +91,12 @@ def ensure_login(sess: requests.Session, creds: dict | None, force: bool = False
             f"&redirect_uri={urllib.parse.quote_plus(REDIR)}"
             f"&code_challenge={challenge}&code_challenge_method=S256"
         )
-        final_url = sess.get(auth_url, headers=HDR, allow_redirects=True).url
-        code = urllib.parse.parse_qs(urllib.parse.urlparse(final_url).query)["code"][0]
+        final_url = sess.get(auth_url, headers=HDR, allow_redirects=True, timeout=30).url
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(final_url).query)
+        if "code" not in query or not query["code"]:
+            print("Login failed: no authorization code returned (check email/password)")
+            return None
+        code = query["code"][0]
 
         tok = sess.post(
             TOKEN,
@@ -104,13 +108,18 @@ def ensure_login(sess: requests.Session, creds: dict | None, force: bool = False
                 "code_verifier": verifier,
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=30,
         ).json()
+
+        if "access_token" not in tok:
+            print("Login failed: no access token returned")
+            return None
 
         creds.update(access_token=tok["access_token"], id_token=tok["id_token"])
 
         # verify id_token with leeway; extract pumperId
         kid = jwt.get_unverified_header(creds["id_token"])["kid"]
-        jwk_set = sess.get(JWKS).json()["keys"]
+        jwk_set = sess.get(JWKS, timeout=30).json()["keys"]
         key = next(RSAAlgorithm.from_jwk(json.dumps(k)) for k in jwk_set if k["kid"] == kid)
         try:
             claims = jwt.decode(
@@ -215,3 +224,9 @@ def fetch_pump_events(min_date, max_date, output_path="pump_data.bin"):
     except Exception as e:
         print("Failed to fetch pump events:", str(e))
         return False
+
+if __name__ == "__main__":
+    creds = ensure_login(_new_session(), load_creds() or {})
+    if creds:
+        min_date, max_date = prompt_date_range()
+        fetch_pump_events(min_date, max_date)

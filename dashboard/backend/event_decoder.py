@@ -13,14 +13,8 @@ TIMESTAMP_BASE = 1199145600  # Jan 1, 2008 UTC
 def read_uint8(data, offset):
     return struct.unpack_from(">B", data, offset)[0]
 
-def read_int8(data, offset):
-    return struct.unpack_from(">b", data, offset)[0]
-
 def read_uint16(data, offset):
     return struct.unpack_from(">H", data, offset)[0]
-
-def read_int16(data, offset):
-    return struct.unpack_from(">h", data, offset)[0]
 
 def read_uint32(data, offset):
     return struct.unpack_from(">I", data, offset)[0]
@@ -238,6 +232,8 @@ DECODERS = {
 def decode_events(data: bytes) -> list[dict]:
     """decode raw binary pump data into event dicts."""
     events = []
+    if len(data) % EVENT_LEN != 0:
+        print(f"[Decoder] Warning: data length {len(data)} is not a multiple of {EVENT_LEN}, trailing bytes ignored")
     for i in range(0, len(data) - EVENT_LEN + 1, EVENT_LEN):
         record = data[i : i + EVENT_LEN]
         source_and_id = read_uint16(record, 0)

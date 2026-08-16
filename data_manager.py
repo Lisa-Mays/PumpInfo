@@ -5,12 +5,14 @@ import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
-from PySide6.QtCore import QTimer
 
 from get_mobi_events import fetch_pump_events, fetch_last_upload
 
 PARSED_PATH = "parsed_events.json"
 RAW_BIN_PATH = "pump_data.bin"
+DECODE_SCRIPT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "decode_mobi_events.py"
+)
 
 
 class DiabetesDataManager:
@@ -23,6 +25,7 @@ class DiabetesDataManager:
         self.last_charge_time = None
         self.battery_percent = None
         self.data_callbacks = []  # List of functions to call when data updates
+        self._refresh_lock = threading.Lock()
 
     def track_pump_upload(self, max_event_timestamp):
         # Track pump upload patterns in app state
@@ -47,11 +50,11 @@ class DiabetesDataManager:
             )
             delay_seconds = (check_time - event_time).total_seconds()
             upload_entry["pump_delay_minutes"] = round(delay_seconds / 60, 1)
-        except:
+        except Exception:
             pass  # Delay calculation failed, leave as None
 
         # Add to recent uploads list
-        recent_uploads = state["upload_tracking"]["recent_uploads"]
+        recent_uploads = state.get("upload_tracking", {}).get("recent_uploads", [])
 
         # Only add if this is actually new data (different max_event_timestamp)
         if (
@@ -64,7 +67,7 @@ class DiabetesDataManager:
             if len(recent_uploads) > 48:
                 recent_uploads = recent_uploads[:48]
 
-            state["upload_tracking"]["recent_uploads"] = recent_uploads
+            state.setdefault("upload_tracking", {})["recent_uploads"] = recent_uploads
             self.save_app_state(state)
 
             print(f"Tracked pump upload: latest event at {max_event_timestamp}")
@@ -76,7 +79,7 @@ class DiabetesDataManager:
     def get_upload_patterns(self):
         # Get upload pattern analysis
         state = self.load_app_state()
-        uploads = state["upload_tracking"]["recent_uploads"]
+        uploads = state.get("upload_tracking", {}).get("recent_uploads", [])
 
         if len(uploads) < 2:
             return {"status": "insufficient_data", "upload_count": len(uploads)}
@@ -99,7 +102,7 @@ class DiabetesDataManager:
                 # Collect delay data
                 if uploads[i]["pump_delay_minutes"] is not None:
                     delays.append(uploads[i]["pump_delay_minutes"])
-            except:
+            except Exception:
                 continue
 
         # Calculate statistics
@@ -129,8 +132,6 @@ class DiabetesDataManager:
     def add_data_callback(self, callback):
         # Add a callback function to be called when data is updated
         self.data_callbacks.append(callback)
-        # Add a callback function to be called when data is updated
-        self.data_callbacks.append(callback)
 
     def notify_data_updated(self):
         # Call all registered callbacks when data is updated
@@ -153,6 +154,8 @@ class DiabetesDataManager:
     def refresh_data_async(self):
         # Refresh pump data in background thread (smart refresh)
         def worker():
+            if not self._refresh_lock.acquire(blocking=False):
+                return
             try:
                 print("Refreshing pump data...")
                 now_utc = datetime.now(timezone.utc)
@@ -161,14 +164,14 @@ class DiabetesDataManager:
                 last_entry_time = self.get_last_entry_timestamp(PARSED_PATH)
 
                 if last_entry_time:
-                    # Convert last entry time to UTC for comparison
+                    # Pump timestamps are local time; compare naive values to local now
                     if last_entry_time.tzinfo is None:
-                        last_entry_utc = last_entry_time.replace(tzinfo=timezone.utc)
+                        now_cmp = datetime.now()
                     else:
-                        last_entry_utc = last_entry_time.astimezone(timezone.utc)
+                        now_cmp = now_utc
 
                     time_since_last = (
-                        now_utc - last_entry_utc
+                        now_cmp - last_entry_time
                     ).total_seconds() / 60  # minutes
 
                     print(f"Time since last entry: {time_since_last:.1f} minutes")
@@ -196,9 +199,9 @@ class DiabetesDataManager:
                             else 0
                         )
                         state = self.load_app_state()
-                        last_download_size = state["download_tracking"][
-                            "last_refresh_size"
-                        ]
+                        last_download_size = state.get("download_tracking", {}).get(
+                            "last_refresh_size", 0
+                        )
 
                         # If file sizes are identical, likely no new data
                         if (
@@ -213,17 +216,25 @@ class DiabetesDataManager:
                         print(
                             f"New data detected (size: {current_file_size} bytes, previous: {last_download_size} bytes)"
                         )
+                        # Record the new download size so the dedup check works
+                        state.setdefault("download_tracking", {})[
+                            "last_refresh_size"
+                        ] = current_file_size
+                        self.save_app_state(state)
                         # Parse and merge with existing data
                         temp_path = "temp_refresh_events.json"
-                        subprocess.run(
+                        result = subprocess.run(
                             [
                                 sys.executable,
-                                "decode_mobi_events.py",
+                                DECODE_SCRIPT,
                                 RAW_BIN_PATH,
                                 temp_path,
                             ],
                             check=False,
                         )
+                        if result.returncode != 0:
+                            print("Event decoding failed, skipping merge")
+                            return
 
                         # Merge today's data with existing data
                         if self.merge_event_data(PARSED_PATH, temp_path):
@@ -251,15 +262,18 @@ class DiabetesDataManager:
                         print("Full refresh failed")
                         return
 
-                    subprocess.run(
+                    result = subprocess.run(
                         [
                             sys.executable,
-                            "decode_mobi_events.py",
+                            DECODE_SCRIPT,
                             RAW_BIN_PATH,
                             PARSED_PATH,
                         ],
                         check=False,
                     )
+                    if result.returncode != 0:
+                        print("Event decoding failed, skipping this refresh")
+                        return
 
                 # Update metadata and bolus data
                 data = fetch_last_upload()
@@ -275,12 +289,16 @@ class DiabetesDataManager:
 
             except Exception as e:
                 print(f"Data refresh error: {e}")
+            finally:
+                self._refresh_lock.release()
 
         threading.Thread(target=worker, daemon=True).start()
 
     def auto_sync_last_days(self, days=7):
         # Auto-sync data on startup with smart refresh
         def worker():
+            if not self._refresh_lock.acquire(blocking=False):
+                return
             try:
                 now_utc = datetime.now(timezone.utc)
                 end_dt = now_utc.date()
@@ -290,14 +308,14 @@ class DiabetesDataManager:
                 last_entry_time = self.get_last_entry_timestamp(PARSED_PATH)
 
                 if last_entry_time:
-                    # Convert last entry time to UTC for comparison
+                    # Pump timestamps are local time; compare naive values to local now
                     if last_entry_time.tzinfo is None:
-                        last_entry_utc = last_entry_time.replace(tzinfo=timezone.utc)
+                        now_cmp = datetime.now()
                     else:
-                        last_entry_utc = last_entry_time.astimezone(timezone.utc)
+                        now_cmp = now_utc
 
                     time_since_last = (
-                        now_utc - last_entry_utc
+                        now_cmp - last_entry_time
                     ).total_seconds() / 60  # minutes
 
                     print(
@@ -326,15 +344,18 @@ class DiabetesDataManager:
                         if ok:
                             # Parse and merge with existing data
                             temp_path = "temp_today_events.json"
-                            subprocess.run(
+                            result = subprocess.run(
                                 [
                                     sys.executable,
-                                    "decode_mobi_events.py",
+                                    DECODE_SCRIPT,
                                     RAW_BIN_PATH,
                                     temp_path,
                                 ],
                                 check=False,
                             )
+                            if result.returncode != 0:
+                                print("Event decoding failed, skipping merge")
+                                return
 
                             # Merge today's data with existing data
                             if self.merge_event_data(PARSED_PATH, temp_path):
@@ -371,8 +392,10 @@ class DiabetesDataManager:
                     end_dt = datetime.now(timezone.utc).date()
                     start_dt = end_dt - timedelta(days=days)
                     self.full_sync(start_dt, end_dt)
-                except:
+                except Exception:
                     pass
+            finally:
+                self._refresh_lock.release()
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -388,10 +411,13 @@ class DiabetesDataManager:
             return
 
         print("Parsing downloaded events...")
-        subprocess.run(
-            [sys.executable, "decode_mobi_events.py", RAW_BIN_PATH, PARSED_PATH],
+        result = subprocess.run(
+            [sys.executable, DECODE_SCRIPT, RAW_BIN_PATH, PARSED_PATH],
             check=False,
         )
+        if result.returncode != 0:
+            print("Event decoding failed, skipping this sync")
+            return
 
         # Update metadata and bolus data
         data = fetch_last_upload()
@@ -425,7 +451,7 @@ class DiabetesDataManager:
                     ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
                     if latest_timestamp is None or ts > latest_timestamp:
                         latest_timestamp = ts
-                except:
+                except Exception:
                     continue
 
             return latest_timestamp
@@ -595,7 +621,7 @@ class DiabetesDataManager:
                                                 bolus_time - bg_time
                                             ).total_seconds() <= 300:  # 5 minutes
                                                 bg_reading_before = check_event
-                                        except:
+                                        except Exception:
                                             pass
 
                                     # Find activation event
@@ -707,9 +733,9 @@ class DiabetesDataManager:
                                         ):  # 0 to 2 minutes before
                                             last_carbs = event
                                             break
-                                    except:
+                                    except Exception:
                                         continue
-                        except:
+                        except Exception:
                             pass
 
             # Update the instance data
@@ -720,8 +746,7 @@ class DiabetesDataManager:
                 timestamp = last_bolus.get("timestamp", "")
                 try:
                     dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-                    local_dt = dt.astimezone()
-                    self.last_bolus_time = local_dt.strftime("%I:%M %p")
+                    self.last_bolus_time = dt.strftime("%I:%M %p")
                 except Exception as e:
                     print(f"Error parsing bolus timestamp: {e}")
                     self.last_bolus_time = "Unknown"
@@ -781,7 +806,7 @@ class DiabetesDataManager:
                 timestamp = last_disconnect.get("timestamp", "")
                 try:
                     dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-                    self.last_charge_time = dt.astimezone()
+                    self.last_charge_time = dt
                     print(
                         f"Loaded charge data: Last charged {self.last_charge_time.strftime('%Y-%m-%d %I:%M %p')}"
                     )
@@ -795,6 +820,8 @@ class DiabetesDataManager:
         except Exception as e:
             print(f"Error loading charge data: {e}")
             self.last_charge_time = None
+
+    def _reset_bolus_data(self):
         # Reset bolus data to None values
         self.last_bolus_amount = None
         self.last_bolus_time = None
@@ -814,7 +841,7 @@ class DiabetesDataManager:
 
             def to_local_date(ts_str):
                 dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                return dt.astimezone().date()
+                return dt.date()
 
             dates = []
             for ev in events:
@@ -883,14 +910,6 @@ class DiabetesDataManager:
                 json.dump(state, f, indent=2)
         except Exception as e:
             print(f"Error saving app state: {e}")
-
-    def format_local_timestamp(self, ts):
-        # Format timestamp for display
-        try:
-            dt = datetime.fromisoformat(ts)
-            return dt.strftime("%m-%d-%Y %I:%M %p")
-        except Exception:
-            return ts or "Unavailable"
 
     def format_local_timestamp(self, ts):
         # Format timestamp for display

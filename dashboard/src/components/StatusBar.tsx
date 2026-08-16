@@ -1,3 +1,4 @@
+import { useState, useEffect } from 'react';
 import type { GlucoseReading, PumpStatus, BolusEvent } from '../types/glucose';
 import { formatTimestampFull, getTimeSince, calculateAverageBG, calculateTimeInRange } from '../utils/glucose';
 import { ThemeSwitcher } from './ThemeSwitcher';
@@ -31,12 +32,20 @@ function Pill({ label, value, unit, accent }: { label: string; value: string | n
   );
 }
 
-export function TopBar({ history, iob, dailyCarbs }: Pick<Props, 'history' | 'iob' | 'dailyCarbs'>) {
+export function TopBar({ history, iob, dailyCarbs, status }: Pick<Props, 'history' | 'iob' | 'dailyCarbs'> & { status: 'connected' | 'connecting' | 'disconnected' }) {
   // Always calculate from last 24h regardless of chart time range
+  // eslint-disable-next-line react-hooks/purity -- time-window anchor; freshness comes from re-renders on new readings
   const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
   const last24h = history.filter(r => r.timestamp.getTime() >= cutoff24h);
   const avgBG = calculateAverageBG(last24h);
   const tir = calculateTimeInRange(last24h);
+
+  const statusColor = status === 'connected' ? 'var(--glucose-in-range)'
+    : status === 'connecting' ? 'var(--glucose-high)'
+    : 'var(--glucose-urgent)';
+  const statusLabel = status === 'connected' ? 'Live'
+    : status === 'connecting' ? 'Connecting…'
+    : 'Offline';
 
   return (
     <div
@@ -51,8 +60,8 @@ export function TopBar({ history, iob, dailyCarbs }: Pick<Props, 'history' | 'io
       <div className="ml-auto flex items-center gap-3">
         <ThemeSwitcher />
         <div className="flex items-center gap-1.5">
-          <div className="w-2 h-2 rounded-full animate-pulse" style={{ background: 'var(--glucose-in-range)', boxShadow: '0 0 6px var(--glucose-in-range)' }} />
-          <span className="text-sm" style={{ color: 'var(--text-muted)' }}>Live</span>
+          <div className="w-2 h-2 rounded-full animate-pulse" style={{ background: statusColor, boxShadow: `0 0 6px ${statusColor}` }} />
+          <span className="text-sm" style={{ color: 'var(--text-muted)' }}>{statusLabel}</span>
         </div>
       </div>
     </div>
@@ -60,6 +69,13 @@ export function TopBar({ history, iob, dailyCarbs }: Pick<Props, 'history' | 'io
 }
 
 export function BottomBar({ pumpStatus, lastBolus }: Pick<Props, 'pumpStatus' | 'lastBolus'>) {
+  // re-render every 15s so getTimeSince stays fresh
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setTick(t => t + 1), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
   const bolusText = lastBolus
     ? `${lastBolus.units}U${lastBolus.carbs ? ` (${lastBolus.carbs}g)` : ''} · ${getTimeSince(lastBolus.timestamp)}`
     : '---';

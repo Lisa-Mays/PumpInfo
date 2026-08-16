@@ -13,13 +13,22 @@ def prompt_credentials():
 
 def load_creds():
     if os.path.exists(CREDS_FILE):
-        with open(CREDS_FILE, "r") as f:
-            return json.load(f)
+        try:
+            with open(CREDS_FILE, "r") as f:
+                return json.load(f)
+        except (json.JSONDecodeError, OSError):
+            return None
     return {}
 
 def save_creds(creds):
+    # Never write the password to disk; only tokens are persisted
+    to_save = {k: v for k, v in creds.items() if k != "password"}
     with open(CREDS_FILE, "w") as f:
-        json.dump(creds, f, indent=2)
+        json.dump(to_save, f, indent=2)
+    try:
+        os.chmod(CREDS_FILE, 0o600)
+    except OSError:
+        pass
 
 def parse_date(input_str):
     for fmt in ("%m/%d/%y", "%m/%d/%Y", "%Y-%m-%d"):
@@ -49,7 +58,7 @@ def prompt_date_range():
     min_date_str = padded_start.strftime("%Y-%m-%d")
     max_date_str = padded_end.strftime("%Y-%m-%d")
 
-    print(f"\nAdjusted fetch range:")
+    print("\nAdjusted fetch range:")
     print(f"  From: {min_date_str}")
     print(f"  To  : {max_date_str}\n")
 

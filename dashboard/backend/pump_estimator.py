@@ -6,7 +6,7 @@ snaps back to ground truth when real data arrives.
 """
 
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 
 DIA_MINUTES = 300.0
@@ -64,9 +64,9 @@ def estimate_pump_state(pump_state: dict) -> dict:
     try:
         last_ts = datetime.fromisoformat(last_ts_str)
         now = datetime.now()
+        elapsed_minutes = (now - last_ts).total_seconds() / 60
     except (ValueError, TypeError):
         return result
-    elapsed_minutes = (now - last_ts).total_seconds() / 60
 
     if elapsed_minutes < 1:
         return result
@@ -75,6 +75,19 @@ def estimate_pump_state(pump_state: dict) -> dict:
     pump_iob = pump_state.get("iob")
     recent_boluses = pump_state.get("recentBoluses", [])
     active_ext = pump_state.get("activeExtendedBolus")
+
+    # ignore stale extended boluses (missing timestamp or older than 8h);
+    # a real extended bolus would have completed long before that
+    if active_ext:
+        ext_ts = active_ext.get("timestamp")
+        ext_age_minutes = None
+        if ext_ts:
+            try:
+                ext_age_minutes = (now - datetime.fromisoformat(ext_ts)).total_seconds() / 60
+            except (ValueError, TypeError):
+                ext_age_minutes = None
+        if ext_age_minutes is None or ext_age_minutes > 8 * 60:
+            active_ext = None
 
     if pump_iob is not None and pump_iob > 0:
         if recent_boluses:

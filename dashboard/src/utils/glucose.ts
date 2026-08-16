@@ -109,8 +109,8 @@ export function calculateAverageBG(readings: GlucoseReading[]): number | null {
   return Math.round(sum / readings.length);
 }
 
-export function calculateTimeInRange(readings: GlucoseReading[], ranges = DEFAULT_RANGES): number {
-  if (readings.length === 0) return 0;
-  const inRange = readings.filter(r => r.value > ranges.low && r.value < ranges.high);
+export function calculateTimeInRange(readings: GlucoseReading[], ranges = DEFAULT_RANGES): number | null {
+  if (readings.length === 0) return null;
+  const inRange = readings.filter(r => r.value >= ranges.low && r.value <= ranges.high);
   return Math.round((inRange.length / readings.length) * 100);
 }

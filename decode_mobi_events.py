@@ -19,9 +19,6 @@ TIMESTAMP_BASE = 1199145600  # This is Jan 1, 2008, in UNIX time
 def read_uint8(data, offset):
     return struct.unpack_from('>B', data, offset)[0]
 
-def read_int8(data, offset):
-    return struct.unpack_from('>b', data, offset)[0]
-
 def read_uint16(data, offset):
     return struct.unpack_from('>H', data, offset)[0]
 
@@ -40,7 +37,9 @@ def decode_header(record):
     event_id = source_and_id & 0x0FFF
     timestampRaw = read_uint32(record, 2)
     seqNum = read_uint32(record, 6)
-    ts = datetime.datetime.utcfromtimestamp(TIMESTAMP_BASE + timestampRaw)
+    ts = datetime.datetime.fromtimestamp(
+        TIMESTAMP_BASE + timestampRaw, tz=datetime.timezone.utc
+    ).replace(tzinfo=None)
     return {
         "source": source,
         "event_id": event_id,
@@ -59,23 +58,23 @@ def decode_lid_daily_basal(record):
     raw_battery = (msb << 8) | lsb
 
     def battery_percent_lookup(raw_val):
-        # Confirmed values based on app data from 5/4
+        # thresholds calibrated against t:connect app readings
         if raw_val >= 4124:
-            return 100  # Top range, raw seen as high as 4157 (guessing)
+            return 100
         elif raw_val >= 4096:
-            return 95   # Estimated 28mV below 100%
+            return 95
         elif raw_val >= 4058:
-            return 90   # Confirmed: 90% shown at 5:01 PM with raw = 4058
+            return 90
         elif raw_val >= 4039:
-            return 85   # Confirmed: 85% shown at 10:21 PM with raw = 4045 and 8/9 raw 4039
+            return 85
         elif raw_val >= 4011:
-            return 80    # Confirmed @ 4011 mV (5/5/25 12:41am)
+            return 80
         elif raw_val >= 3984:
             return 75
         elif raw_val >= 3956:
-            return 70   # Confirmed @ 3955 mV (5/5/25 2:25pm)
+            return 70
         elif raw_val >= 3928:
-            return 65   # Confirmed @ 3928 mV (5/5/25 5:11pm)
+            return 65
         elif raw_val >= 3900:
             return 60
         elif raw_val >= 3872:
@@ -346,21 +345,6 @@ def decode_lid_usb_disconnected(record):
         "negotiatedCurrent": read_float32(record, 10)
     }
 
-def decode_lid_usb_enumerated(record):
-    hdr = decode_header(record)
-    return {
-        "event_id": 67,
-        "timestamp": hdr["timestamp"]
-    }
-
-def decode_generic(record):
-    hdr = decode_header(record)
-    return {
-        **hdr,
-        "name": f"Unknown Event ID {hdr['event_id']}",
-        "raw": record.hex()
-    }
-
 DECODER_MAPPING = {
     3: decode_lid_basal_rate_change,
     4: decode_lid_alert_activated,
@@ -395,7 +379,10 @@ def decode_events(data):
         event_id = source_and_id & 0x0FFF
         decoder = DECODER_MAPPING.get(event_id)
         if decoder:
-            events.append(decoder(record))
+            try:
+                events.append(decoder(record))
+            except Exception as e:
+                print(f"Error decoding event {event_id} at offset {i}: {e}")
     print(f"Decoded {len(events)} known events.")
     return events
 

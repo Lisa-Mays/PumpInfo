@@ -59,7 +59,7 @@ function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
 }
 
 function parseBolus(raw: Record<string, unknown> | null): BolusEvent | null {
-  if (!raw) return null;
+  if (!raw || raw.timestamp == null) return null;
   return {
     type: (raw.type as BolusEvent['type']) || 'standard',
     units: raw.units as number,
@@ -85,7 +85,10 @@ export function useBackend() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pumpPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pumpPollStartRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pumpRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pollCancelledRef = useRef(false);
+  const tandemConnectedRef = useRef(false);
   const startTimeRef = useRef<number>(Date.now());
 
   const isStartupPhase = () => Date.now() - startTimeRef.current < STARTUP_GRACE;
@@ -95,7 +98,8 @@ export function useBackend() {
     try {
       const resp = await fetch(`${API_URL}/tandem/status`);
       if (!resp.ok) {
-        pumpPollTimerRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+        if (pollCancelledRef.current) return;
+        pumpRetryRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
         return;
       }
       const data = await resp.json();
@@ -105,6 +109,7 @@ export function useBackend() {
         const hasData = p.batteryPercent !== null || p.iob !== null || p.lastBolus !== null || p.insulinRemaining !== null;
         if (hasData) {
           // got actual pump data, stop polling
+          tandemConnectedRef.current = true;
           setState(prev => ({
             ...prev,
             pumpStatus: parsePumpStatus(p),
@@ -115,20 +120,31 @@ export function useBackend() {
           }));
         } else {
           // pump object but all nulls, keep polling
-          pumpPollTimerRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+          if (pollCancelledRef.current) return;
+          pumpRetryRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
         }
       } else {
         // no pump at all, keep polling
-        pumpPollTimerRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+        if (pollCancelledRef.current) return;
+        pumpRetryRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
       }
     } catch {
       // backend not responding, keep trying
-      pumpPollTimerRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+      if (pollCancelledRef.current) return;
+      pumpRetryRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+    }
+  }, []);
+
+  const requestHistory = useCallback(async (hours: number) => {
+    try {
+      await fetch(`${API_URL}/dexcom/history?hours=${hours}`, { method: 'POST' });
+    } catch {
+      // backend not reachable, ignore
     }
   }, []);
 
   const connectWebSocket = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) return;
+    if (wsRef.current?.readyState === WebSocket.OPEN || wsRef.current?.readyState === WebSocket.CONNECTING) return;
     setState(prev => ({ ...prev, connectionStatus: 'connecting' }));
 
     const ws = new WebSocket(WS_URL);
@@ -140,14 +156,15 @@ export function useBackend() {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }));
       }, 30000);
 
+      // (re)load 24h history on every connect/reconnect
+      requestHistory(24);
+
       // If no pump data received via WebSocket within 10 seconds, poll HTTP
-      pumpPollTimerRef.current = setTimeout(() => {
-        setState(prev => {
-          if (!prev.tandemConnected) {
-            pollPumpData();
-          }
-          return prev;
-        });
+      pumpPollStartRef.current = setTimeout(() => {
+        if (!tandemConnectedRef.current) {
+          pollCancelledRef.current = false;
+          pollPumpData();
+        }
       }, PUMP_POLL_DELAY);
     };
 
@@ -171,10 +188,16 @@ export function useBackend() {
         if (msg.type === 'pump_update' && msg.data) {
           const data = msg.data;
           // cancel pump poll, got data via ws
-          if (pumpPollTimerRef.current) {
-            clearTimeout(pumpPollTimerRef.current);
-            pumpPollTimerRef.current = null;
+          pollCancelledRef.current = true;
+          if (pumpPollStartRef.current) {
+            clearTimeout(pumpPollStartRef.current);
+            pumpPollStartRef.current = null;
           }
+          if (pumpRetryRef.current) {
+            clearTimeout(pumpRetryRef.current);
+            pumpRetryRef.current = null;
+          }
+          tandemConnectedRef.current = true;
           setState(prev => ({
             ...prev,
             pumpStatus: parsePumpStatus(data),
@@ -204,7 +227,7 @@ export function useBackend() {
         setState(prev => ({ ...prev, connectionStatus: 'error', lastError: 'WebSocket error' }));
       }
     };
-  }, [pollPumpData]);
+  }, [pollPumpData, requestHistory]);
 
   const connectDexcom = useCallback(async (creds: DexcomCredentials) => {
     try {
@@ -222,7 +245,12 @@ export function useBackend() {
   }, []);
 
   const disconnectDexcom = useCallback(async () => {
-    await fetch(`${API_URL}/dexcom/disconnect`, { method: 'POST' });
+    try {
+      await fetch(`${API_URL}/dexcom/disconnect`, { method: 'POST' });
+    } catch {
+      // backend not reachable, still reset local state
+    }
+    await fetch(`${API_URL}/credentials`, { method: 'DELETE' }).catch(() => {});
     setState(prev => ({ ...prev, dexcomConnected: false, currentReading: null, glucoseHistory: [] }));
   }, []);
 
@@ -233,24 +261,13 @@ export function useBackend() {
         body: JSON.stringify({ email, password }),
       });
       if (!resp.ok) { const err = await resp.json(); throw new Error(err.detail || 'Connection failed'); }
+      tandemConnectedRef.current = true;
       setState(prev => ({ ...prev, tandemConnected: true }));
-      fetch(`${API_URL}/tandem/sync?days=3`, { method: 'POST' });
+      fetch(`${API_URL}/tandem/sync?days=3`, { method: 'POST' }).catch(() => {});
       return true;
     } catch (err) {
       setState(prev => ({ ...prev, lastError: err instanceof Error ? err.message : 'Connection failed' }));
       return false;
-    }
-  }, []);
-
-  const syncTandem = useCallback(async (days = 7) => {
-    await fetch(`${API_URL}/tandem/sync?days=${days}`, { method: 'POST' });
-  }, []);
-
-  const requestHistory = useCallback(async (hours: number) => {
-    try {
-      await fetch(`${API_URL}/dexcom/history?hours=${hours}`, { method: 'POST' });
-    } catch {
-      // backend not reachable, ignore
     }
   }, []);
 
@@ -259,17 +276,26 @@ export function useBackend() {
     const startupTimer = setTimeout(connectWebSocket, STARTUP_DELAY);
     return () => {
       clearTimeout(startupTimer);
+      pollCancelledRef.current = true;
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (pingTimerRef.current) clearInterval(pingTimerRef.current);
-      if (pumpPollTimerRef.current) clearTimeout(pumpPollTimerRef.current);
-      wsRef.current?.close();
+      if (pumpPollStartRef.current) clearTimeout(pumpPollStartRef.current);
+      if (pumpRetryRef.current) clearTimeout(pumpRetryRef.current);
+      const ws = wsRef.current;
+      if (ws) {
+        ws.onclose = null;
+        ws.onerror = null;
+        ws.onmessage = null;
+        ws.onopen = null;
+        ws.close();
+      }
     };
   }, [connectWebSocket]);
 
   return {
     ...state,
     connectDexcom, disconnectDexcom,
-    connectTandem, syncTandem,
+    connectTandem,
     requestHistory,
   };
 }

@@ -12,29 +12,45 @@ export default function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(() => {
     try { return localStorage.getItem(LOGIN_KEY) === '1'; } catch { return false; }
   });
+  const [submitting, setSubmitting] = useState(false);
 
-  // On mount, check if backend already has active connections (survives page refresh)
+  // On mount, check if backend already has active connections (survives page refresh).
+  // Backend may still be starting, so retry every 2s until it responds or 20s pass.
   useEffect(() => {
-    fetch(`${API_URL}/health`)
-      .then(r => r.json())
-      .then(data => {
-        if (data.dexcom) {
-          setIsLoggedIn(true);
-          try { localStorage.setItem(LOGIN_KEY, '1'); } catch {}
-        }
-      })
-      .catch(() => {});
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - started > 20000) {
+        clearInterval(timer);
+        return;
+      }
+      fetch(`${API_URL}/health`)
+        .then(r => r.json())
+        .then(data => {
+          clearInterval(timer);
+          if (data.dexcom) {
+            setIsLoggedIn(true);
+            try { localStorage.setItem(LOGIN_KEY, '1'); } catch {}
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => clearInterval(timer);
   }, []);
 
   const handleConnect = useCallback(async (
     dexcom: DexcomCredentials,
     tandem?: { email: string; password: string }
   ) => {
-    const ok = await backend.connectDexcom(dexcom);
-    if (!ok) return;
-    if (tandem) await backend.connectTandem(tandem.email, tandem.password);
-    setIsLoggedIn(true);
-    try { localStorage.setItem(LOGIN_KEY, '1'); } catch {}
+    setSubmitting(true);
+    try {
+      const ok = await backend.connectDexcom(dexcom);
+      if (!ok) return;
+      if (tandem) await backend.connectTandem(tandem.email, tandem.password);
+      setIsLoggedIn(true);
+      try { localStorage.setItem(LOGIN_KEY, '1'); } catch {}
+    } finally {
+      setSubmitting(false);
+    }
   }, [backend]);
 
   const handleDisconnect = useCallback(async () => {
@@ -44,17 +60,19 @@ export default function App() {
   }, [backend]);
 
   // Auto-detect if data starts flowing (backend auto-connected from keychain)
-  if (!isLoggedIn && backend.dexcomConnected && backend.currentReading) {
-    setIsLoggedIn(true);
-    try { localStorage.setItem(LOGIN_KEY, '1'); } catch {}
-  }
+  useEffect(() => {
+    if (!isLoggedIn && backend.dexcomConnected && backend.currentReading) {
+      setIsLoggedIn(true);
+      try { localStorage.setItem(LOGIN_KEY, '1'); } catch {}
+    }
+  }, [isLoggedIn, backend.dexcomConnected, backend.currentReading]);
 
   if (!isLoggedIn) {
     return (
       <LoginScreen
         onConnect={handleConnect}
         error={backend.lastError}
-        isConnecting={backend.connectionStatus === 'connecting'}
+        isConnecting={submitting}
       />
     );
   }
@@ -63,7 +81,7 @@ export default function App() {
     <Dashboard
       currentReading={backend.currentReading}
       history={backend.glucoseHistory}
-      status={backend.dexcomConnected ? 'connected' : backend.connectionStatus}
+      status={backend.connectionStatus === 'connected' && backend.dexcomConnected ? 'connected' : backend.connectionStatus}
       pumpStatus={backend.pumpStatus}
       lastBolus={backend.lastBolus}
       iob={backend.iob}

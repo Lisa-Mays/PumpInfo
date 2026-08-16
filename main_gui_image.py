@@ -1,3 +1,5 @@
+# Legacy PySide6 prototype that predates the dashboard app.
+# Several panels show static placeholder values.
 from PySide6.QtWidgets import QApplication, QWidget, QPushButton
 from PySide6.QtGui import QPainter, QPixmap, QFont, QColor
 from PySide6.QtCore import Qt, QTimer, QRect, QSettings
@@ -15,7 +17,7 @@ class DashboardApp(QWidget):
         super().__init__()
         self.setWindowTitle("Glucose Dashboard")
         self.resize(1280, 400)
-        self.settings = QSettings("Hopes", "GlucoseDashboard")
+        self.settings = QSettings("PumpDash", "GlucoseDashboard")
         self.restoreGeometry(self.settings.value("geometry", b""))
         self.original_image = None
         self.bg_pixmap = None
@@ -119,10 +121,14 @@ class DashboardApp(QWidget):
                          Qt.AlignLeft | Qt.AlignVCenter, text)
 
     def resizeEvent(self, event):
+        super().resizeEvent(event)
         if self.original_image:
             w, h = self.width(), self.height()
             resized = self.original_image.resize((w, h))
-            self.bg_pixmap = QPixmap.fromImage(resized.toqimage()) if hasattr(resized, "toqimage") else QPixmap(resized.filename)
+            if hasattr(resized, "toqimage"):
+                self.bg_pixmap = QPixmap.fromImage(resized.toqimage())
+            else:
+                self.bg_pixmap = None
         else:
             self.bg_pixmap = None
         self.update()

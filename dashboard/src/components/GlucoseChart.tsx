@@ -12,7 +12,6 @@ interface Props {
 }
 
 interface ChartPoint {
-  time: number;
   timeLabel: string;
   value: number;
   color: string;
@@ -22,7 +21,7 @@ const TIME_RANGES: TimeRange[] = [3, 6, 12, 24];
 
 function CustomDot(props: { cx?: number; cy?: number; payload?: ChartPoint; dotStyle?: string }) {
   const { cx, cy, payload, dotStyle } = props;
-  if (!cx || !cy || !payload) return null;
+  if (cx == null || cy == null || !payload) return null;
   if (dotStyle === 'diamond') {
     return (
       <polygon
@@ -48,6 +47,7 @@ function CustomTooltip({ active, payload }: { active?: boolean; payload?: Array<
 export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
   const { theme } = useTheme();
 
+  // eslint-disable-next-line react-hooks/purity -- time-window anchor; freshness comes from re-renders on new readings
   const cutoff = Date.now() - timeRange * 60 * 60 * 1000;
   const filtered = history.filter(r => r.timestamp.getTime() >= cutoff);
 
@@ -63,18 +63,19 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
   }
 
   const data: ChartPoint[] = filtered.map(r => ({
-    time: r.timestamp.getTime(),
     timeLabel: formatTimestamp(r.timestamp),
     value: r.value,
     color: getGlucoseColor(r.value),
   }));
 
 
-  const minVal = 40;
-  const maxVal = 220;
+  const values = data.map(d => d.value);
+  const minVal = values.length ? Math.min(40, ...values) : 40;
+  const maxVal = values.length ? Math.max(220, ...values) : 220;
   const tickGap = timeRange <= 3 ? 60 : timeRange <= 6 ? 80 : timeRange <= 12 ? 100 : 120;
   const axisColor = theme.vars['--text-muted'] || '#475569';
   const refHighColor = (theme.vars['--glucose-high'] || '#f97316') + '80';
+  const refLowColor = (theme.vars['--glucose-low'] || '#3b82f6') + '80';
 
 
   return (
@@ -102,7 +103,7 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
               axisLine={false} ticks={[50, 70, 95, 140, 180, 220]} />
 
             <ReferenceLine y={DEFAULT_RANGES.high} stroke={refHighColor} strokeDasharray="6 3" />
-            <ReferenceLine y={DEFAULT_RANGES.low} stroke={refHighColor} strokeDasharray="6 3" />
+            <ReferenceLine y={DEFAULT_RANGES.low} stroke={refLowColor} strokeDasharray="6 3" />
 
             <Tooltip content={<CustomTooltip />} />
 
@@ -143,7 +144,6 @@ function ChartHeader({ timeRange, onTimeRangeChange }: { timeRange: TimeRange; o
       </div>
       <div className="flex items-center gap-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
         <span>High/Low</span>
-        <span>Urgent</span>
       </div>
     </div>
   );

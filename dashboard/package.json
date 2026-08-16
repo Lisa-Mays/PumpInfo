@@ -1,34 +1,34 @@
 {
   "name": "pumpdash",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:sidecar": "cd backend && pyinstaller --onefile --name pumpdash-backend server.py --hidden-import=uvicorn.logging --hidden-import=uvicorn.loops.auto --hidden-import=uvicorn.protocols.http.auto --hidden-import=uvicorn.protocols.websockets.auto --hidden-import=uvicorn.lifespan.on --hidden-import=pydexcom --hidden-import=pydexcom.const --hidden-import=pydexcom.errors --hidden-import=keyring.backends --hidden-import=keyring.backends.macOS --hidden-import=keyring.backends.Windows --hidden-import=demo_data --hidden-import=dexcom_client --hidden-import=tandem_client --hidden-import=tandem_poller --hidden-import=pump_estimator --hidden-import=event_decoder --hidden-import=secure_creds",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "tauri": "tauri"
   },
   "dependencies": {
-    "@tailwindcss/vite": "^4.2.2",
-    "@tauri-apps/api": "^2.10.1",
-    "@vitejs/plugin-react-swc": "^4.3.0",
-    "esbuild": "^0.27.4",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "recharts": "^3.8.0",
-    "tailwindcss": "^4.2.2"
+    "recharts": "^3.8.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",
+    "@tailwindcss/vite": "^4.2.2",
     "@tauri-apps/cli": "^2.10.1",
     "@types/node": "^24.12.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react-swc": "^4.3.0",
     "eslint": "^9.39.4",
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.5.2",
     "globals": "^17.4.0",
+    "tailwindcss": "^4.2.2",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.56.1",
     "vite": "^8.0.0"

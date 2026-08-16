@@ -5,13 +5,19 @@ logs every check to tandem_upload_log.jsonl.
 
 import asyncio
 import json
+import logging
+import os
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
+log = logging.getLogger("pumpdash")
+
 CHECK_INTERVAL = 5 * 60  # 5 minutes
 
-DATA_DIR = Path(__file__).parent / "data"
+# user-writable dir (same convention as server.py's log dir);
+# __file__ would point into the PyInstaller onefile temp dir
+DATA_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "PumpDash"
 PATTERN_LOG = DATA_DIR / "tandem_upload_log.jsonl"
 
 
@@ -28,7 +34,7 @@ class TandemPoller:
         # Load last known max event from log
         if PATTERN_LOG.exists():
             try:
-                with open(PATTERN_LOG) as f:
+                with open(PATTERN_LOG, encoding="utf-8") as f:
                     for line in f:
                         line = line.strip()
                         if not line:
@@ -36,13 +42,13 @@ class TandemPoller:
                         entry = json.loads(line)
                         if entry.get("found_new_data"):
                             self._last_max_event = entry.get("max_event_timestamp")
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning(f"[TandemPoller] Could not recover upload log: {e}")
 
     def start(self):
         self._running = True
         self._task = asyncio.ensure_future(self._poll_loop())
-        print(f"[TandemPoller] Started - checking every {CHECK_INTERVAL // 60} min")
+        log.info(f"[TandemPoller] Started - checking every {CHECK_INTERVAL // 60} min")
 
     def stop(self):
         self._running = False
@@ -57,10 +63,10 @@ class TandemPoller:
             "previous_max_event": self._last_max_event,
         }
         try:
-            with open(PATTERN_LOG, "a") as f:
+            with open(PATTERN_LOG, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
         except Exception as e:
-            print(f"[TandemPoller] Log error: {e}")
+            log.warning(f"[TandemPoller] Log error: {e}")
 
     async def _poll_loop(self):
         loop = asyncio.get_event_loop()
@@ -87,7 +93,7 @@ class TandemPoller:
             self._log_check(is_new, max_event_ts)
 
             if is_new:
-                print(f"[TandemPoller] New data - maxEvent: {max_event_ts}")
+                log.info(f"[TandemPoller] New data - maxEvent: {max_event_ts}")
                 self._last_max_event = max_event_ts
 
                 # Pull full events
@@ -106,10 +112,10 @@ class TandemPoller:
                     if self.broadcast:
                         await self.broadcast({"type": "pump_update", "data": pump_state})
 
-                    print(f"[TandemPoller] Decoded {len(events)} events")
+                    log.info(f"[TandemPoller] Decoded {len(events)} events")
 
         except Exception as e:
-            print(f"[TandemPoller] Check error: {e}")
+            log.warning(f"[TandemPoller] Check error: {e}")
             self._log_check(False, None)
 
     @staticmethod
@@ -120,7 +126,7 @@ class TandemPoller:
 
         total_checks = 0
         detections = []
-        with open(PATTERN_LOG) as f:
+        with open(PATTERN_LOG, encoding="utf-8") as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -161,7 +167,7 @@ class DemoTandemPoller:
     def start(self):
         self._running = True
         self._task = asyncio.ensure_future(self._poll_loop())
-        print("[DemoTandemPoller] Started")
+        log.info("[DemoTandemPoller] Started")
 
     def stop(self):
         self._running = False

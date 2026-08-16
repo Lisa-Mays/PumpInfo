@@ -35,12 +35,6 @@ export interface DexcomCredentials {
   region: 'us' | 'ous' | 'jp';
 }
 
-export interface DexcomSession {
-  sessionId: string;
-  accountId: string;
-  createdAt: number;
-}
-
 export interface BolusEvent {
   type: 'standard' | 'automatic' | 'override';
   units: number;
@@ -61,16 +55,4 @@ export interface PumpStatus {
   lastSiteChange: Date | null;
   lastUploadTime: Date | null;
   activeExtendedBolus: ActiveExtendedBolus | null;
-}
-
-export interface DashboardData {
-  currentGlucose: GlucoseReading | null;
-  glucoseHistory: GlucoseReading[];
-  lastBolus: BolusEvent | null;
-  pumpStatus: PumpStatus;
-  iob: number | null;         // insulin on board
-  dailyCarbs: number | null;
-  averageBG: number | null;
-  connectionStatus: 'connected' | 'connecting' | 'error' | 'stale';
-  lastError: string | null;
 }

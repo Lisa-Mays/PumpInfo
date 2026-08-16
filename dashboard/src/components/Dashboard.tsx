@@ -40,7 +40,7 @@ export function Dashboard({
 
   return (
     <div className="flex flex-col h-screen overflow-hidden" style={{ background: 'var(--bg-primary)' }}>
-      <TopBar history={history} iob={iob} dailyCarbs={dailyCarbs} />
+      <TopBar history={history} iob={iob} dailyCarbs={dailyCarbs} status={status === 'error' ? 'disconnected' : status} />
 
       <div className="flex flex-1 min-h-0">
         <div className="w-56 flex-shrink-0 flex flex-col" style={{ borderRight: '1px solid var(--border)', background: 'var(--bg-sidebar)' }}>

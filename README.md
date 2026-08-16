@@ -26,6 +26,8 @@ Download the latest release from the [Releases page](https://github.com/Lisa-May
 
 ### macOS
 
+The macOS build is Apple Silicon only.
+
 The app is not signed with an Apple Developer certificate ($99/yr), so macOS will block it on first launch.
 
 **Option A — Right-click Open (easiest)**
@@ -53,7 +55,7 @@ Then double-click to open normally.  This strips the quarantine flag macOS adds 
 - Real-time glucose monitoring via Dexcom Share (polls every 60 seconds to catch CGM updates as soon as they land)
 - Fetches Tandem Mobi pump events via Tandem Source API (PKCE OAuth, JWT auth, binary event decoding)
 - Live dashboard showing: current BG with trend arrow, 3/6/12/24 hour glucose graph, IOB, last bolus, daily carbs, battery, insulin remaining, last charge, last site change, and last Tandem Source upload time
-- High (181) and Low (69) threshold lines always visible on the glucose graph
+- High (180) and Low (70) threshold lines always visible on the glucose graph
 - Between Tandem Source uploads, the dashboard estimates IOB decay and insulin consumption in real-time using the last known basal rate, then snaps back to ground truth when fresh data arrives
 - Self-adapting Tandem Source poller that learns when the pump uploads and adjusts its schedule automatically
 - Credentials stored in OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) — never stored as plaintext
@@ -92,7 +94,7 @@ Sum of all `LID_CARBS_ENTERED` events from midnight to 11:59 PM local time on th
 
 **Average BG and Time in Range**
 
-Calculated from the last 24 hours of Dexcom readings regardless of what time range the graph is showing.  Time in range = readings between 69 and 181 mg/dL.
+Calculated from the last 24 hours of Dexcom readings regardless of what time range the graph is showing.  Time in range = readings between 70 and 180 mg/dL.
 
 **Battery**
 
@@ -135,6 +137,7 @@ PumpInfo/                      # Original Python scripts (still work standalone)
 ├── get_mobi_events.py         # Tandem Mobi API client
 ├── decode_mobi_events.py      # Binary pump event decoder
 ├── get_dexcom_data.py         # Dexcom Share API client
+├── input_helpers.py           # Credential storage + date prompts
 ├── data_manager.py            # Data orchestration for the old PySide6 GUI
 ├── main_gui_image.py          # Original PySide6 dashboard (legacy)
 │
@@ -188,11 +191,21 @@ python3 decode_mobi_events.py pump_data.bin parsed_events.json
 python3 get_dexcom_data.py     # Fetch latest glucose
 ```
 
+`get_mobi_events.py` prompts for your Tandem credentials and stores tokens (not the password) in `tandem_creds.json`.
+
+`get_dexcom_data.py` needs a `dexcom_creds.json` file:
+
+```json
+{"username": "...", "password": "..."}
+```
+
+`main_gui_image.py` is a legacy prototype with placeholder panels.
+
 ---
 
 ## Requirements
 
-- Python 3.13+ (for dashboard backend) or Python 3.9+ (for standalone scripts)
+- Python 3.13+ (for dashboard backend) or Python 3.10+ (for standalone scripts)
 - Node.js 18+ and Rust (for building the dashboard)
 - requirements.txt (standalone scripts)
 - dashboard/backend/requirements.txt (dashboard backend)

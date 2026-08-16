@@ -3,12 +3,14 @@ dexcom glucose poller. wraps pydexcom with async polling + ws push.
 """
 
 import asyncio
-import threading
+import logging
 from datetime import datetime, timezone
-from typing import Callable, Optional, Awaitable
+from typing import Callable, Optional
 
 from pydexcom import Dexcom
 from pydexcom.errors import AccountError, SessionError, DexcomError, ArgumentError
+
+log = logging.getLogger("pumpdash")
 
 POLL_INTERVAL = 60  # cgm updates every 5 min, 60s catches it fast
 HISTORY_MINUTES = 1440  # 24h for avg bg / tir
@@ -77,6 +79,7 @@ class DexcomPoller:
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._callback: Optional[Callable] = None
+        self._poll_count = 0
 
     async def test_connection(self):
         """test creds, raises on failure."""
@@ -105,7 +108,7 @@ class DexcomPoller:
             raise ConnectionError("Connected to Dexcom but couldn't fetch data. Make sure sharing is enabled and the CGM is active.")
         except Exception as e:
             # auth worked but no data, might be ok (sensor warmup etc)
-            print(f"[Dexcom] Auth OK but no reading yet: {e}")
+            log.info(f"[Dexcom] Auth OK but no reading yet: {e}")
             self._current_reading = None
 
     def _create_dexcom(self) -> Dexcom:
@@ -149,12 +152,10 @@ class DexcomPoller:
 
                 self._current_reading = new_reading
 
-                # Fetch history less frequently (piggyback every 5th poll)
-                if not hasattr(self, "_poll_count"):
-                    self._poll_count = 0
+                # Fetch history less frequently (piggyback every 10th poll)
                 self._poll_count += 1
 
-                if self._poll_count % 10 == 1:  # Every ~5 min
+                if self._poll_count % 10 == 1:  # Every ~10 min
                     try:
                         readings = await loop.run_in_executor(
                             None,
@@ -163,16 +164,19 @@ class DexcomPoller:
                         self._history = [reading_to_dict(r) for r in readings if r]
                         self._history.sort(key=lambda r: r["timestamp"] if r else "")
                     except Exception as e:
-                        print(f"[Dexcom] History fetch error: {e}")
+                        log.warning(f"[Dexcom] History fetch error: {e}")
 
                 # Push to WebSocket clients
                 if changed and self._callback:
                     state = self.get_current_state()
                     await self._callback({"type": "glucose_update", "data": state})
 
+            except (SessionError, AccountError) as e:
+                log.warning(f"[Dexcom] Poll auth error, recreating client: {e}")
+                self.dexcom = None
             except Exception as e:
-                print(f"[Dexcom] Poll error: {e}")
-                # On auth errors, recreate client
+                log.warning(f"[Dexcom] Poll error: {e}")
+                # On auth errors, recreate client (substring fallback)
                 if "session" in str(e).lower() or "auth" in str(e).lower():
                     self.dexcom = None
 
