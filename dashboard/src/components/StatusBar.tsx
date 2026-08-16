@@ -31,7 +31,7 @@ function Pill({ label, value, unit, accent }: { label: string; value: string | n
   );
 }
 
-export function TopBar({ history, iob, dailyCarbs, status, ranges }: Pick<Props, 'history' | 'iob' | 'dailyCarbs'> & { status: Exclude<ConnectionStatus, 'error'>; ranges?: GlucoseRange }) {
+export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, ranges }: Pick<Props, 'history' | 'iob' | 'dailyCarbs' | 'pumpStatus'> & { status: Exclude<ConnectionStatus, 'error'>; ranges?: GlucoseRange }) {
   // stats always come from the last 24h regardless of chart time range
   // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
   const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
@@ -57,6 +57,21 @@ export function TopBar({ history, iob, dailyCarbs, status, ranges }: Pick<Props,
       <Pill label="TIR" value={tir} unit="%" />
 
       <div className="ml-auto flex items-center gap-3">
+        {(pumpStatus.userMode === 'sleep' || pumpStatus.userMode === 'exercise') && (
+          <div
+            className="flex items-center px-3 py-1 rounded-lg border"
+            style={{ background: 'var(--pill-accent-bg)', borderColor: 'var(--pill-accent-border)' }}
+          >
+            <span className="text-sm font-semibold" style={{ color: 'var(--pill-accent-text)' }}>
+              {pumpStatus.userMode === 'sleep' ? 'Sleep' : 'Exercise'}
+            </span>
+          </div>
+        )}
+        {(pumpStatus.controlIq === 'suspended' || pumpStatus.controlIq === 'off') && (
+          <span className="text-sm" style={{ color: 'var(--glucose-urgent)' }}>
+            {pumpStatus.controlIq === 'suspended' ? 'CIQ Suspended' : 'CIQ Off'}
+          </span>
+        )}
         <ThemeSwitcher />
         <div className="flex items-center gap-1.5">
           <div className="w-2 h-2 rounded-full animate-pulse" style={{ background: statusColor, boxShadow: `0 0 6px ${statusColor}` }} />

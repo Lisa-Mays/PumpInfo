@@ -59,4 +59,6 @@ export interface PumpStatus {
   activeExtendedBolus: ActiveExtendedBolus | null;
   highThreshold?: number;  // pump-profile high glucose threshold (mg/dL)
   lowThreshold?: number;   // pump-profile low glucose threshold (mg/dL)
+  userMode?: 'standard' | 'sleep' | 'exercise';  // absent = unknown
+  controlIq?: 'on' | 'off' | 'suspended';        // absent = unknown
 }

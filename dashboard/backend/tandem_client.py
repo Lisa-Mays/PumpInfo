@@ -57,6 +57,11 @@ def _token_expired(tok: str) -> bool:
         return True
 
 
+# control-iq user mode values. not officially documented; inferred from
+# observed transitions (usermode 1 overnight-adjacent, 1 -> 2 mid-afternoon),
+# so flip the values here if the t:connect app disagrees. unknown -> standard.
+USER_MODES = {0: "standard", 1: "sleep", 2: "exercise"}
+
 # eventCode -> (event name, {api eventProperties key: legacy key}).
 # names and legacy keys mirror what event_decoder.DECODERS produced from the
 # old binary feed, so extract_pump_state and the debug endpoints need zero
@@ -120,6 +125,19 @@ EVENT_MAP: dict = {
         "iob": "iob",
         "ibc": "ibc",
         "abc": "abc",
+    }),
+    # sleep/exercise activity change; currentUserMode decodes via USER_MODES
+    229: ("LID_USER_MODE_CHANGE", {
+        "currentUserMode": "currentUserMode",
+        "previousUserMode": "previousUserMode",
+    }),
+    # control-iq state change; flags drive the on/off/suspended rollup
+    230: ("LID_CIQ_STATE", {
+        "currentPcm": "currentPcm",
+        "closedLoopPreferred": "closedLoopPreferred",
+        "pumpSuspended": "pumpSuspendedFlag",
+        "cgmAvailable": "cgmAvailable",
+        "sufficientClosedLoopParams": "sufficientClosedLoopParams",
     }),
     # ~hourly fuel-gauge report; ibc is the percent the pump itself displays
     271: ("LID_BATTERY_STATUS", {
@@ -530,6 +548,21 @@ class TandemManager:
                 prime = evt.get("PrimeSize", 0)
                 if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
                     prime_since_fill += prime
+
+            elif name == "LID_USER_MODE_CHANGE":
+                # events are seqNum-sorted, so the newest mode change wins.
+                # key stays absent when no 229 in the window (frontend = unknown)
+                state["userMode"] = USER_MODES.get(evt.get("currentUserMode"), "standard")
+
+            elif name == "LID_CIQ_STATE":
+                # rollup: suspended beats everything, then on needs closed loop
+                # preferred with sufficient params. absent when no 230 in window
+                if evt.get("pumpSuspendedFlag"):
+                    state["controlIq"] = "suspended"
+                elif evt.get("closedLoopPreferred") and evt.get("sufficientClosedLoopParams"):
+                    state["controlIq"] = "on"
+                else:
+                    state["controlIq"] = "off"
 
             elif name == "LID_CARTRIDGE_FILLED":
                 vol = evt.get("insulinVolume") or evt.get("V2Volume")
