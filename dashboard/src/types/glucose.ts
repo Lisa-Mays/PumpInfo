@@ -63,6 +63,7 @@ export interface PumpStatus {
   activeExtendedBolus: ActiveExtendedBolus | null;
   highThreshold?: number;  // pump-profile high glucose threshold (mg/dL)
   lowThreshold?: number;   // pump-profile low glucose threshold (mg/dL)
+  siteChangeDays?: number; // pump-profile site-change reminder interval (days)
   userMode?: 'standard' | 'sleep' | 'exercise';  // absent = unknown
   controlIq?: 'on' | 'off' | 'suspended';        // absent = unknown
   currentBasalRate?: number;  // commanded basal rate (u/h), 0 while suspended

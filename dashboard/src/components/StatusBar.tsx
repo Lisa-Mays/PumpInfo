@@ -1,6 +1,8 @@
 import type { GlucoseReading, GlucoseRange, PumpStatus, BolusEvent, ConnectionStatus } from '../types/glucose';
 import { formatTimestampFull, getTimeSince, calculateAverageBG, calculateTimeInRange } from '../utils/glucose';
 import { ThemeSwitcher } from './ThemeSwitcher';
+import { SettingsMenu } from './SettingsMenu';
+import type { Settings } from '../hooks/useSettings';
 import { useTick } from '../hooks/useTick';
 
 interface Props {
@@ -31,7 +33,7 @@ function Pill({ label, value, unit, accent }: { label: string; value: string | n
   );
 }
 
-export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, ranges }: Pick<Props, 'history' | 'iob' | 'dailyCarbs' | 'pumpStatus'> & { status: Exclude<ConnectionStatus, 'error'>; ranges?: GlucoseRange }) {
+export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, ranges, settings, onUpdateSettings }: Pick<Props, 'history' | 'iob' | 'dailyCarbs' | 'pumpStatus'> & { status: Exclude<ConnectionStatus, 'error'>; ranges?: GlucoseRange; settings: Settings; onUpdateSettings: (patch: Partial<Settings>) => void }) {
   // stats always come from the last 24h regardless of chart time range
   // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
   const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
@@ -72,6 +74,7 @@ export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, ranges }:
             {pumpStatus.controlIq === 'suspended' ? 'CIQ Suspended' : 'CIQ Off'}
           </span>
         )}
+        <SettingsMenu settings={settings} onUpdate={onUpdateSettings} />
         <ThemeSwitcher />
         <div className="flex items-center gap-1.5">
           <div className="w-2 h-2 rounded-full animate-pulse" style={{ background: statusColor, boxShadow: `0 0 6px ${statusColor}` }} />
@@ -82,7 +85,27 @@ export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, ranges }:
   );
 }
 
-export function BottomBar({ pumpStatus, lastBolus }: Pick<Props, 'pumpStatus' | 'lastBolus'>) {
+const HOUR_MS = 60 * 60 * 1000;
+
+function formatDaysHours(totalHours: number): string {
+  const d = Math.floor(totalHours / 24);
+  const h = totalHours % 24;
+  if (d > 0) return h > 0 ? `${d}d ${h}h` : `${d}d`;
+  return `${h}h`;
+}
+
+function getSiteCountdown(lastSiteChange: Date | null, intervalDays: number): { text: string; overdue: boolean } {
+  if (!lastSiteChange) return { text: '---', overdue: false };
+  const due = lastSiteChange.getTime() + intervalDays * 24 * HOUR_MS;
+  const diff = due - Date.now();
+  if (diff >= 0) {
+    if (diff < HOUR_MS) return { text: 'soon', overdue: false };
+    return { text: `in ${formatDaysHours(Math.floor(diff / HOUR_MS))}`, overdue: false };
+  }
+  return { text: `overdue ${formatDaysHours(Math.max(1, Math.floor(-diff / HOUR_MS)))}`, overdue: true };
+}
+
+export function BottomBar({ pumpStatus, lastBolus, settings }: Pick<Props, 'pumpStatus' | 'lastBolus'> & { settings: Settings }) {
   useTick(15000); // re-render every 15s so getTimeSince stays fresh
 
   const bolusText = lastBolus
@@ -93,6 +116,9 @@ export function BottomBar({ pumpStatus, lastBolus }: Pick<Props, 'pumpStatus' | 
   const insulinText = pumpStatus.insulinRemaining !== null ? `${pumpStatus.insulinRemaining}U` : '---';
   const chargeText = pumpStatus.lastChargeTime ? formatTimestampFull(pumpStatus.lastChargeTime) : '---';
   const siteText = pumpStatus.lastSiteChange ? formatTimestampFull(pumpStatus.lastSiteChange) : '---';
+  const siteCountdown = settings.siteDisplay === 'countdown'
+    ? getSiteCountdown(pumpStatus.lastSiteChange, settings.siteIntervalDays)
+    : null;
   const uploadText = pumpStatus.lastUploadTime ? formatTimestampFull(pumpStatus.lastUploadTime) : '---';
 
   return (
@@ -127,7 +153,13 @@ export function BottomBar({ pumpStatus, lastBolus }: Pick<Props, 'pumpStatus' | 
       <div className="ml-auto flex items-center gap-3 text-sm" style={{ color: 'var(--text-muted)' }}>
         <span>Charged: {chargeText}</span>
         <span style={{ color: 'var(--border)' }}>|</span>
-        <span>Site Changed: {siteText}</span>
+        {siteCountdown ? (
+          <span style={siteCountdown.overdue ? { color: 'var(--glucose-urgent)' } : undefined}>
+            Site Change: {siteCountdown.text}
+          </span>
+        ) : (
+          <span>Site Changed: {siteText}</span>
+        )}
         <span style={{ color: 'var(--border)' }}>|</span>
         <span>Pump Data Retrieved: {uploadText}</span>
       </div>

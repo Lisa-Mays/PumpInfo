@@ -4,6 +4,7 @@ import { DEFAULT_RANGES } from '../utils/glucose';
 import { GlucoseDisplay } from './GlucoseDisplay';
 import { GlucoseChart, type TimeRange } from './GlucoseChart';
 import { TopBar, BottomBar } from './StatusBar';
+import { useSettings } from '../hooks/useSettings';
 
 interface Props {
   currentReading: GlucoseReading | null;
@@ -34,6 +35,8 @@ export function Dashboard({
     try { localStorage.setItem('pumpdash_time_range', String(timeRange)); } catch {}
   }, [timeRange]);
 
+  const { settings, update: updateSettings } = useSettings(pumpStatus.siteChangeDays);
+
   // always fetch 24h so TIR/avg BG stay consistent regardless of chart range
   useEffect(() => {
     onRequestHistory(24);
@@ -48,7 +51,7 @@ export function Dashboard({
 
   return (
     <div className="flex flex-col h-screen overflow-hidden" style={{ background: 'var(--bg-primary)' }}>
-      <TopBar history={history} iob={iob} dailyCarbs={dailyCarbs} pumpStatus={pumpStatus} ranges={ranges} status={status === 'error' ? 'disconnected' : status} />
+      <TopBar history={history} iob={iob} dailyCarbs={dailyCarbs} pumpStatus={pumpStatus} ranges={ranges} status={status === 'error' ? 'disconnected' : status} settings={settings} onUpdateSettings={updateSettings} />
 
       <div className="flex flex-1 min-h-0">
         <div className="w-56 flex-shrink-0 flex flex-col" style={{ borderRight: '1px solid var(--border)', background: 'var(--bg-sidebar)' }}>
@@ -72,7 +75,7 @@ export function Dashboard({
         </div>
       </div>
 
-      <BottomBar pumpStatus={pumpStatus} lastBolus={lastBolus} />
+      <BottomBar pumpStatus={pumpStatus} lastBolus={lastBolus} settings={settings} />
     </div>
   );
 }

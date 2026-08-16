@@ -322,7 +322,8 @@ class TandemManager:
         returns {"lastUploadedAt", "maxDateWithEvents"}, the two keys the
         poller and extract_pump_state consume (names kept from the retired
         pumpeventmetadata endpoint), plus "highThreshold"/"lowThreshold",
-        the user's configured glucose thresholds (mg/dL) from the profile.
+        the user's configured glucose thresholds (mg/dL) from the profile,
+        and "siteChangeDays", the pump's site-change reminder interval.
         also sets self.device_id to the assignmentId of the pump with the
         newest upload.
         """
@@ -357,11 +358,13 @@ class TandemManager:
                 log.info(f"[Tandem] Switching to device {new_device_id} (most recent upload)")
             self.device_id = new_device_id
 
+            reminders = ((data.get("settings") or {}).get("details") or {}).get("reminders") or {}
             return {
                 "lastUploadedAt": best.get("lastUploadDate"),
                 "maxDateWithEvents": best.get("maxDateOfEvents"),
                 "highThreshold": data.get("highGlucoseThreshold"),
                 "lowThreshold": data.get("lowGlucoseThreshold"),
+                "siteChangeDays": reminders.get("siteChangeDays"),
             }
         except Exception as e:
             log.warning(f"[Tandem] Metadata error: {e}")
@@ -676,9 +679,10 @@ class TandemManager:
             meta = self.fetch_metadata()
         if meta and (meta.get("lastUploadedAt") or meta.get("maxDateWithEvents")):
             state["lastUploadedAt"] = meta.get("lastUploadedAt") or meta["maxDateWithEvents"]
-        # pump-profile glucose thresholds ride along when the profile has them
+        # pump-profile glucose thresholds and the site-change reminder
+        # interval ride along when the profile has them
         if meta:
-            for key in ("highThreshold", "lowThreshold"):
+            for key in ("highThreshold", "lowThreshold", "siteChangeDays"):
                 if meta.get(key) is not None:
                     state[key] = meta[key]
 

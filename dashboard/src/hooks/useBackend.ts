@@ -58,6 +58,7 @@ function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
     activeExtendedBolus,
     highThreshold: raw.highThreshold != null ? (raw.highThreshold as number) : undefined,
     lowThreshold: raw.lowThreshold != null ? (raw.lowThreshold as number) : undefined,
+    siteChangeDays: raw.siteChangeDays != null ? (raw.siteChangeDays as number) : undefined,
     userMode: raw.userMode != null ? (raw.userMode as PumpStatus['userMode']) : undefined,
     controlIq: raw.controlIq != null ? (raw.controlIq as PumpStatus['controlIq']) : undefined,
     currentBasalRate: raw.currentBasalRate != null ? (raw.currentBasalRate as number) : undefined,

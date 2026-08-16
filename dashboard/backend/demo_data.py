@@ -172,4 +172,5 @@ def generate_demo_pump_state() -> dict:
         "controlIq": "on",
         "highThreshold": 180,
         "lowThreshold": 70,
+        "siteChangeDays": 3,
     }
