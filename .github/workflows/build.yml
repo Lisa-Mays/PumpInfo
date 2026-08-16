@@ -43,7 +43,7 @@ jobs:
       - name: Build backend with PyInstaller
         working-directory: dashboard/backend
         shell: bash
-        run: pyinstaller --onefile --name pumpdash-backend server.py --hidden-import=uvicorn.logging --hidden-import=uvicorn.loops.auto --hidden-import=uvicorn.protocols.http.auto --hidden-import=uvicorn.protocols.websockets.auto --hidden-import=uvicorn.lifespan.on --hidden-import=pydexcom --hidden-import=pydexcom.const --hidden-import=pydexcom.errors --hidden-import=keyring.backends --hidden-import=keyring.backends.macOS --hidden-import=keyring.backends.Windows --hidden-import=demo_data --hidden-import=dexcom_client --hidden-import=tandem_client --hidden-import=tandem_poller --hidden-import=pump_estimator --hidden-import=event_decoder --hidden-import=secure_creds
+        run: pyinstaller --onefile --name pumpdash-backend server.py --hidden-import=uvicorn.logging --hidden-import=uvicorn.loops.auto --hidden-import=uvicorn.protocols.http.auto --hidden-import=uvicorn.protocols.websockets.auto --hidden-import=uvicorn.lifespan.on --hidden-import=pydexcom --hidden-import=pydexcom.const --hidden-import=pydexcom.errors --hidden-import=keyring.backends --hidden-import=keyring.backends.macOS --hidden-import=keyring.backends.Windows --hidden-import=demo_data --hidden-import=dexcom_client --hidden-import=tandem_client --hidden-import=tandem_poller --hidden-import=pump_estimator --hidden-import=event_decoder --hidden-import=secure_creds --hidden-import=providers --hidden-import=providers.base --hidden-import=providers.dexcom --hidden-import=providers.tandem --hidden-import=providers.demo
 
       - name: Upload backend binary
         uses: actions/upload-artifact@v6
