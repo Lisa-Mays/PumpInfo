@@ -11,8 +11,6 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
-from event_decoder import decode_events
-
 log = logging.getLogger("pumpdash")
 
 CHECK_INTERVAL = 5 * 60  # 5 minutes
@@ -101,17 +99,16 @@ class TandemPoller:
                 min_date = (now - timedelta(days=7)).strftime("%Y-%m-%d")
                 max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
 
-                raw = await loop.run_in_executor(
+                events = await loop.run_in_executor(
                     None, lambda: self.mgr.fetch_pump_events(min_date, max_date)
                 )
-                if raw:
-                    events = decode_events(raw)
+                if events:
                     pump_state = self.mgr.extract_pump_state(events, meta)
 
                     if self.broadcast:
                         await self.broadcast({"type": "pump_update", "data": pump_state})
 
-                    log.info(f"[TandemPoller] Decoded {len(events)} events")
+                    log.info(f"[TandemPoller] Got {len(events)} events")
 
         except Exception as e:
             log.warning(f"[TandemPoller] Check error: {e}")

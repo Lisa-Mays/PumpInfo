@@ -1,6 +1,11 @@
 """
 tandem mobi pump api client.
-ported from get_mobi_events.py, same auth flow.
+same pkce auth flow as the original get_mobi_events.py port, but data now
+comes from the bff endpoints (api/reports/bff/...) that replaced the retired
+reportsfacade endpoints in august 2026. events arrive as json, already
+decoded server-side; normalize_pump_log_event() maps them into the exact
+dict shape the old binary event_decoder produced so extract_pump_state and
+everything downstream is unchanged.
 """
 
 import os
@@ -21,7 +26,7 @@ from jwt import exceptions as jwt_exceptions
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from event_decoder import DECODERS, decode_events
+from event_decoder import battery_percent_lookup
 
 LOGIN = "https://tdcservices.tandemdiabetes.com/accounts/api/login"
 AUTH = "https://tdcservices.tandemdiabetes.com/accounts/api/connect/authorize"
@@ -50,6 +55,101 @@ def _token_expired(tok: str) -> bool:
         return payload.get("exp", 0) < time.time() + 60
     except Exception:
         return True
+
+
+# eventCode -> (event name, {api eventProperties key: legacy key}).
+# names and legacy keys mirror what event_decoder.DECODERS produced from the
+# old binary feed, so extract_pump_state and the debug endpoints need zero
+# changes. the codes here double as the eventIds requested from pump-logs
+# (same set the old code requested via sorted(DECODERS)).
+EVENT_MAP: dict = {
+    3: ("LID_BASAL_RATE_CHANGE", {
+        "commandedBasalRate": "commandedbasalrate",
+        "baseBasalRate": "basebasalrate",
+    }),
+    4: ("LID_ALERT_ACTIVATED", {
+        "alertId": "alertidRaw",
+        "param1": "param1",
+        "param2": "param2",
+    }),
+    5: ("LID_ALARM_ACTIVATED", {
+        "alarmId": "alarmidRaw",
+        "param1": "param1",
+    }),
+    6: ("LID_MALFUNCTION_ACTIVATED", {"malfId": "malfidRaw"}),
+    11: ("LID_PUMPING_SUSPENDED", {"suspendReason": "suspendreasonRaw"}),
+    12: ("LID_PUMPING_RESUMED", {}),
+    13: ("LID_TIME_CHANGED", {"timePrior": "timeprior", "timeAfter": "timeafter"}),
+    14: ("LID_DATE_CHANGED", {"datePrior": "dateprior", "dateAfter": "dateafter"}),
+    16: ("LID_BG_READING_TAKEN", {"bg": "BG", "iob": "IOB"}),
+    20: ("LID_BOLUS_COMPLETED", {
+        "bolusId": "bolusid",
+        "completionStatus": "completionstatus",
+        "iob": "IOB",
+        "insulinDelivered": "insulindelivered",
+        "insulinRequested": "insulinrequested",
+    }),
+    21: ("LID_BOLEX_COMPLETED", {
+        "bolusId": "bolusid",
+        "insulinDelivered": "insulindelivered",
+    }),
+    26: ("LID_ALERT_CLEARED", {"alertId": "alertidRaw"}),
+    28: ("LID_ALARM_CLEARED", {"alarmId": "alarmidRaw"}),
+    33: ("LID_CARTRIDGE_FILLED", {
+        "insulinVolume": "insulinVolume",  # plain units (observed 38)
+        "v2Volume": "V2Volume",
+    }),
+    36: ("LID_USB_CONNECTED", {}),
+    37: ("LID_USB_DISCONNECTED", {}),
+    48: ("LID_CARBS_ENTERED", {"carbAmount": "carbs", "carbs": "carbs"}),
+    53: ("LID_SHELF_MODE", {}),
+    55: ("LID_BOLUS_ACTIVATED", {
+        "bolusId": "bolusid",
+        "iob": "IOB",
+        "bolusSize": "bolusSize",
+    }),
+    59: ("LID_BOLEX_ACTIVATED", {"bolusId": "bolusid", "bolexSize": "bolexSize"}),
+    61: ("LID_CANNULA_FILLED", {"primeSize": "PrimeSize"}),
+    81: ("LID_DAILY_BASAL", {
+        "dailyTotalBasal": "dailyTotalBasal",
+        "lastBasalRate": "lastBasalRate",
+        "iob": "iob",
+    }),
+}
+# deliberately excluded: 63 (tubing filled) and 64 (bolus requested msg1);
+# the old pipeline never consumed them, and 64's carbAmount would double
+# count carbs already reported by event 48.
+
+
+def normalize_pump_log_event(raw_evt: dict) -> Optional[dict]:
+    """convert one bff pump-logs json event into the legacy decoder dict.
+
+    pumpDateTime is naive pump-local time (same semantics as the old binary
+    decoder's timestamps) and is passed through verbatim. returns None for
+    event codes the pipeline does not consume.
+    """
+    entry = EVENT_MAP.get(raw_evt.get("eventCode"))
+    if entry is None:
+        return None
+    name, prop_map = entry
+    props = raw_evt.get("eventProperties") or {}
+    evt = {
+        "name": name,
+        "timestamp": raw_evt.get("pumpDateTime"),
+        "seqNum": raw_evt.get("sequenceNumber"),
+    }
+    for api_key, legacy_key in prop_map.items():
+        if api_key in props:
+            evt[legacy_key] = props[api_key]
+    if name == "LID_DAILY_BASAL":
+        # liPoMV is battery millivolts, feeds the same lookup table the
+        # binary decoder used on its raw battery reading
+        mv = props.get("liPoMV")
+        if mv is not None:
+            evt["batteryRaw"] = mv
+            evt["batteryLipoMilliVolts"] = mv
+            evt["batteryPercentAppRounded"] = battery_percent_lookup(mv)
+    return evt
 
 
 class TandemManager:
@@ -154,11 +254,16 @@ class TandemManager:
             raise ConnectionError(f"Could not connect to Tandem: {e}")
 
     def _authorized_get(self, url: str) -> requests.Response:
-        """get with auto-retry on 401."""
+        """get with one re-auth retry on 401 or 403.
+
+        the bff endpoints return 401 problem-details json when the bearer is
+        missing or expired. 403 is the waf/stale-session behavior; retry once
+        with a fresh token, then let raise_for_status surface it.
+        """
         headers = {**HDR, "Authorization": f"Bearer {self.access_token}"}
         resp = self.sess.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
 
-        if resp.status_code == 401:
+        if resp.status_code in (401, 403):
             if self.authenticate(force=True):
                 headers["Authorization"] = f"Bearer {self.access_token}"
                 resp = self.sess.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
@@ -167,48 +272,59 @@ class TandemManager:
         return resp
 
     def fetch_metadata(self) -> Optional[dict]:
+        """device discovery via the bff pumper profile.
+
+        returns {"lastUploadedAt", "maxDateWithEvents"}, the two keys the
+        poller and extract_pump_state consume (names kept from the retired
+        pumpeventmetadata endpoint). also sets self.device_id to the
+        assignmentId of the pump with the newest upload.
+        """
         if not self.pumper_id:
             return None
         try:
-            url = f"{SRC}/api/reports/reportsfacade/{self.pumper_id}/pumpeventmetadata"
+            url = f"{SRC}/api/reports/bff/pumper/{self.pumper_id}"
             resp = self._authorized_get(url)
             data = resp.json()
 
-            if not data:
-                log.warning("[Tandem] Metadata returned empty")
+            pumps = data.get("pumps") or []
+            if not pumps:
+                log.warning("[Tandem] Pumper profile has no pumps")
                 return None
 
-            # pick the device with the most recent upload, re-evaluated on every
+            # pick the pump with the most recent upload, re-evaluated on every
             # call so a replacement pump takes over automatically
             best = None
-            for device in data:
-                upload = device.get("lastUpload", {})
-                if not upload or "lastUploadedAt" not in upload:
+            for pump in pumps:
+                upload_ts = pump.get("lastUploadDate")
+                if not upload_ts:
                     continue
-                upload_ts = upload["lastUploadedAt"]
-                best_ts = best.get("lastUpload", {}).get("lastUploadedAt", "") if best else ""
-                if best is None or upload_ts > best_ts:
-                    best = device
+                if best is None or upload_ts > (best.get("lastUploadDate") or ""):
+                    best = pump
 
             if not best:
-                log.warning(f"[Tandem] No valid device found in {len(data)} device(s)")
+                log.warning(f"[Tandem] No valid pump found in {len(pumps)} pump(s)")
                 return None
 
-            new_device_id = best.get("tconnectDeviceId")
+            new_device_id = best.get("assignmentId")
             if new_device_id and new_device_id != self.device_id:
                 log.info(f"[Tandem] Switching to device {new_device_id} (most recent upload)")
             self.device_id = new_device_id
 
-            # api timestamps are already local time, pass through as-is
             return {
-                "lastUploadedAt": best["lastUpload"]["lastUploadedAt"],
-                "maxDateWithEvents": best["maxDateWithEvents"],
+                "lastUploadedAt": best.get("lastUploadDate"),
+                "maxDateWithEvents": best.get("maxDateOfEvents"),
             }
         except Exception as e:
             log.warning(f"[Tandem] Metadata error: {e}")
             return None
 
-    def fetch_pump_events(self, min_date: str, max_date: str) -> Optional[bytes]:
+    def fetch_pump_events(self, min_date: str, max_date: str) -> Optional[list[dict]]:
+        """fetch events from bff pump-logs and normalize to legacy dicts.
+
+        min_date/max_date are YYYY-MM-DD (same window the callers always
+        passed); they become the endpoint's startDate/endDate bounds. returns
+        a list ready for extract_pump_state, or None on failure.
+        """
         if not self.pumper_id:
             return None
 
@@ -217,22 +333,29 @@ class TandemManager:
         if not self.device_id:
             return None
 
-        # only request events we can actually decode; the decoder registry is
-        # the single source of truth for which event ids are useful
-        event_ids = ",".join(str(i) for i in sorted(DECODERS))
+        # only request events the pipeline consumes; EVENT_MAP is the single
+        # source of truth for which event ids are useful
+        event_ids = ",".join(str(i) for i in sorted(EVENT_MAP))
 
         url = (
-            f"{SRC}/api/reports/reportsfacade/pumpevents/{self.pumper_id}/{self.device_id}"
-            f"?minDate={min_date}&maxDate={max_date}&eventIds={event_ids}"
+            f"{SRC}/api/reports/bff/pump-logs/{self.device_id}"
+            f"?pumperId={self.pumper_id}"
+            f"&startDate={min_date}T00:00:00Z&endDate={max_date}T23:59:59Z"
+            f"&eventIds={event_ids}"
         )
 
         try:
-            log.info(f"[Tandem] Fetching events {min_date} -> {max_date}")
-            # .content not .text -- .text uses cp1252 on windows which corrupts base64
-            raw_bin = base64.b64decode(self._authorized_get(url).content)
-            log.info(f"[Tandem] Got {len(raw_bin)} bytes")
+            log.info(f"[Tandem] Fetching events {min_date} to {max_date}")
+            payload = self._authorized_get(url).json()
+            raw_events = payload.get("events") or []
+            events = []
+            for raw_evt in raw_events:
+                evt = normalize_pump_log_event(raw_evt)
+                if evt is not None:
+                    events.append(evt)
+            log.info(f"[Tandem] Got {len(events)} events ({len(raw_events)} raw)")
             self._last_error = None
-            return raw_bin
+            return events
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
@@ -451,10 +574,9 @@ class TandemManager:
         max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
 
         meta = self.fetch_metadata()
-        raw = self.fetch_pump_events(min_date, max_date)
-        if raw:
-            events = decode_events(raw)
-            log.info(f"[Tandem] Decoded {len(events)} events from device {self.device_id}")
+        events = self.fetch_pump_events(min_date, max_date)
+        if events:
+            log.info(f"[Tandem] Got {len(events)} events from device {self.device_id}")
             return self.extract_pump_state(events, meta)
         log.warning(f"[Tandem] No event data returned for device {self.device_id}")
         return None

@@ -27,7 +27,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from demo_data import DemoGlucoseSimulator, generate_demo_pump_state
-from event_decoder import decode_events
 from tandem_poller import TandemPoller, DemoTandemPoller
 from pump_estimator import estimate_pump_state
 import secure_creds
@@ -308,10 +307,9 @@ async def tandem_sync(days: int = 7):
     now = datetime.now(timezone.utc)
     min_date = (now - timedelta(days=days)).strftime("%Y-%m-%d")
     max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-    raw_data = await _in_executor(tandem_mgr.fetch_pump_events, min_date, max_date)
-    if raw_data is None:
+    events = await _in_executor(tandem_mgr.fetch_pump_events, min_date, max_date)
+    if events is None:
         raise HTTPException(status_code=500, detail="Failed to fetch pump events")
-    events = decode_events(raw_data)
     pump_state = await _in_executor(tandem_mgr.extract_pump_state, events)
     await broadcast({"type": "pump_update", "data": pump_state})
     return {"status": "ok", "event_count": len(events), "pump": pump_state}
@@ -365,8 +363,8 @@ if DEBUG_ENDPOINTS:
             min_date = (now - timedelta(days=1)).strftime("%Y-%m-%d")
             max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
             meta = await _in_executor(tandem_mgr.fetch_metadata)
-            raw = await _in_executor(tandem_mgr.fetch_pump_events, min_date, max_date)
-            if raw is None:
+            events = await _in_executor(tandem_mgr.fetch_pump_events, min_date, max_date)
+            if events is None:
                 return {
                     "error": "fetch_pump_events returned None",
                     "last_error": tandem_mgr._last_error,
@@ -376,10 +374,8 @@ if DEBUG_ENDPOINTS:
                     "metadata": meta,
                     "log_path": str(LOG_PATH) if LOG_PATH else None,
                 }
-            events = decode_events(raw)
             return {
                 "status": "ok",
-                "bytes": len(raw),
                 "events": len(events),
                 "device_id": tandem_mgr.device_id,
                 "sample_events": [e.get("name") for e in events[:5]] if events else [],
