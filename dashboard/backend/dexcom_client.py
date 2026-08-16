@@ -51,7 +51,6 @@ def reading_to_dict(reading) -> dict:
     trend_dir = reading.trend_direction if hasattr(reading, "trend_direction") else "None"
     ts = reading.datetime if hasattr(reading, "datetime") else datetime.now(timezone.utc)
 
-    # Make timezone-aware if naive
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
 
@@ -134,15 +133,12 @@ class DexcomPoller:
 
         while self._running:
             try:
-                # Ensure dexcom client exists
                 if not self.dexcom:
                     self.dexcom = await loop.run_in_executor(None, self._create_dexcom)
 
-                # Fetch current reading
                 reading = await loop.run_in_executor(None, self.dexcom.get_current_glucose_reading)
                 new_reading = reading_to_dict(reading)
 
-                # Only broadcast if value changed or new timestamp
                 changed = (
                     self._current_reading is None
                     or new_reading is None
@@ -152,10 +148,10 @@ class DexcomPoller:
 
                 self._current_reading = new_reading
 
-                # Fetch history less frequently (piggyback every 10th poll)
+                # history is heavier, refresh it every 10th poll (~10 min)
                 self._poll_count += 1
 
-                if self._poll_count % 10 == 1:  # Every ~10 min
+                if self._poll_count % 10 == 1:
                     try:
                         readings = await loop.run_in_executor(
                             None,
@@ -166,7 +162,6 @@ class DexcomPoller:
                     except Exception as e:
                         log.warning(f"[Dexcom] History fetch error: {e}")
 
-                # Push to WebSocket clients
                 if changed and self._callback:
                     state = self.get_current_state()
                     await self._callback({"type": "glucose_update", "data": state})
@@ -176,7 +171,7 @@ class DexcomPoller:
                 self.dexcom = None
             except Exception as e:
                 log.warning(f"[Dexcom] Poll error: {e}")
-                # On auth errors, recreate client (substring fallback)
+                # some auth failures surface as generic exceptions, match by message
                 if "session" in str(e).lower() or "auth" in str(e).lower():
                     self.dexcom = None
 

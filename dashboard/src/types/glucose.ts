@@ -29,6 +29,8 @@ export interface GlucoseRange {
 
 export type GlucoseZone = 'urgentHigh' | 'high' | 'inRange' | 'low' | 'urgentLow';
 
+export type ConnectionStatus = 'connected' | 'connecting' | 'error' | 'disconnected';
+
 export interface DexcomCredentials {
   username: string;
   password: string;

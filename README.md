@@ -78,7 +78,7 @@ Then double-click to open normally.  This strips the quarantine flag macOS adds 
 
 The pump reports how many units were loaded when the cartridge was filled (`LID_CARTRIDGE_FILLED` event with `insulinVolume`).  From that point forward, the app subtracts everything that gets delivered: all boluses (`LID_BOLUS_COMPLETED`), all extended boluses (`LID_BOLEX_COMPLETED`), all basal delivery (`LID_DAILY_BASAL` cumulative from midnight), and cannula primes (`LID_CANNULA_FILLED`).
 
-Important detail: on the day of a cartridge change, `dailyTotalBasal` includes insulin delivered from the OLD cartridge before the fill.  The app snapshots the basal value at fill time and subtracts it so only insulin from the new cartridge is counted.
+One wrinkle: on the day of a cartridge change, `dailyTotalBasal` includes insulin delivered from the OLD cartridge before the fill.  The app snapshots the basal value at fill time and subtracts it so only insulin from the new cartridge is counted.
 
 Between Tandem Source uploads, the app estimates consumption using the last known basal rate x time elapsed.  When real data arrives, it corrects.
 
@@ -133,15 +133,16 @@ If you've replaced your pump (like I did), the app automatically picks the devic
 ## Architecture
 
 ```
-PumpInfo/                      # Original Python scripts (still work standalone)
-├── get_mobi_events.py         # Tandem Mobi API client
-├── decode_mobi_events.py      # Binary pump event decoder
-├── get_dexcom_data.py         # Dexcom Share API client
-├── input_helpers.py           # Credential storage + date prompts
-├── data_manager.py            # Data orchestration for the old PySide6 GUI
-├── main_gui_image.py          # Original PySide6 dashboard (legacy)
+PumpInfo/
+├── legacy/                    # Original Python scripts (still work standalone)
+│   ├── get_mobi_events.py     # Tandem Mobi API client
+│   ├── decode_mobi_events.py  # Binary pump event decoder
+│   ├── get_dexcom_data.py     # Dexcom Share API client
+│   ├── input_helpers.py       # Credential storage + date prompts
+│   ├── data_manager.py        # Data orchestration for the old PySide6 GUI
+│   └── main_gui_image.py      # Original PySide6 dashboard prototype
 │
-└── dashboard/                 # New Tauri + React dashboard
+└── dashboard/                 # Tauri + React dashboard
     ├── src/                   # React frontend (TypeScript)
     ├── src-tauri/             # Tauri native shell (Rust)
     ├── backend/               # Python FastAPI backend
@@ -164,14 +165,17 @@ PumpInfo/                      # Original Python scripts (still work standalone)
 # First time setup
 cd dashboard
 npm install
-cd backend && python3.13 -m venv venv && source venv/bin/activate && pip install -r requirements.txt
+cd backend && python3.13 -m venv venv && source venv/bin/activate && pip install -r requirements.txt pyinstaller
 
 # Run the backend
 cd dashboard/backend && source venv/bin/activate
 python3 -m uvicorn server:app --host 127.0.0.1 --port 8765
 
-# In another terminal — build + run the app
+# In another terminal — bundle the backend sidecar, then build the app
 cd dashboard
+source backend/venv/bin/activate
+npm run build:sidecar
+cp backend/dist/pumpdash-backend src-tauri/binaries/pumpdash-backend-$(rustc -vV | grep host | cut -d' ' -f2)
 npx tauri build
 open src-tauri/target/release/bundle/macos/PumpDash.app
 
@@ -186,6 +190,8 @@ PUMPDASH_DEMO=1 python3 -m uvicorn server:app --host 127.0.0.1 --port 8765
 These still work standalone if you just want the raw data:
 
 ```bash
+cd legacy
+pip install -r requirements.txt
 python3 get_mobi_events.py     # Fetch pump events
 python3 decode_mobi_events.py pump_data.bin parsed_events.json
 python3 get_dexcom_data.py     # Fetch latest glucose
@@ -205,9 +211,9 @@ python3 get_dexcom_data.py     # Fetch latest glucose
 
 ## Requirements
 
-- Python 3.13+ (for dashboard backend) or Python 3.10+ (for standalone scripts)
-- Node.js 18+ and Rust (for building the dashboard)
-- requirements.txt (standalone scripts)
+- Python 3.13+ (for dashboard backend) or Python 3.10+ (for legacy scripts)
+- Node.js 22+ and Rust (for building the dashboard)
+- legacy/requirements.txt (legacy scripts)
 - dashboard/backend/requirements.txt (dashboard backend)
 
 ---

@@ -33,10 +33,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       root.style.setProperty(key, value);
     }
 
-    // Set body font
     document.body.style.fontFamily = theme.vars['--font-body'] || "'Inter', sans-serif";
 
-    // Toggle CRT effects via data attributes
+    // data attributes drive the scanline/CRT overlays in index.css
     document.body.dataset.scanlines = theme.scanlines ? '1' : '0';
     document.body.dataset.crt = theme.crtVignette ? '1' : '0';
     document.body.dataset.theme = themeId;
@@ -54,7 +53,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   );
 }
 
-// eslint-disable-next-line react-refresh/only-export-components -- conventional context hook co-located with its provider
+// eslint-disable-next-line react-refresh/only-export-components -- hook co-located with its provider
 export function useTheme() {
   return useContext(ThemeContext);
 }

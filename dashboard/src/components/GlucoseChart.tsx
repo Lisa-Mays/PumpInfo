@@ -47,7 +47,7 @@ function CustomTooltip({ active, payload }: { active?: boolean; payload?: Array<
 export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
   const { theme } = useTheme();
 
-  // eslint-disable-next-line react-hooks/purity -- time-window anchor; freshness comes from re-renders on new readings
+  // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
   const cutoff = Date.now() - timeRange * 60 * 60 * 1000;
   const filtered = history.filter(r => r.timestamp.getTime() >= cutoff);
 
@@ -68,7 +68,6 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
     color: getGlucoseColor(r.value),
   }));
 
-
   const values = data.map(d => d.value);
   const minVal = values.length ? Math.min(40, ...values) : 40;
   const maxVal = values.length ? Math.max(220, ...values) : 220;
@@ -76,7 +75,6 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
   const axisColor = theme.vars['--text-muted'] || '#475569';
   const refHighColor = (theme.vars['--glucose-high'] || '#f97316') + '80';
   const refLowColor = (theme.vars['--glucose-low'] || '#3b82f6') + '80';
-
 
   return (
     <div className="flex flex-col h-full">

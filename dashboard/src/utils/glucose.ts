@@ -1,11 +1,10 @@
 import type { GlucoseReading, GlucoseRange, GlucoseZone } from '../types/glucose';
 
-// backend sends epoch ms (numbers) now. new Date(number) is bulletproof.
-// still handles strings as fallback for any edge cases.
+// backend sends epoch ms; string timestamps are a legacy fallback
 export function parseTimestamp(ts: string | number | null | undefined): Date {
   if (ts == null) return new Date(NaN);
   if (typeof ts === 'number') return new Date(ts);
-  // string fallback — manual parse with Date.UTC to avoid platform quirks
+  // manual parse with Date.UTC to avoid platform quirks
   const m = ts.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/);
   if (!m) return new Date(ts);
   const [, y, mo, d, h, mi, s] = m.map(Number);
@@ -87,7 +86,7 @@ export function getTimeSince(date: Date): string {
 export function getTimeSinceWithClock(date: Date): { elapsed: string; clock: string; isStale: boolean } {
   const diff = Date.now() - date.getTime();
   const mins = Math.floor(diff / 60000);
-  const clock = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const clock = formatTimestamp(date);
   const isStale = diff > 10 * 60 * 1000; // >10 min
 
   let elapsed: string;

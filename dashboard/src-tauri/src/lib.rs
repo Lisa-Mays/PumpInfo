@@ -22,7 +22,6 @@ pub fn run() {
           .build(),
       )?;
 
-      // Spawn the Python backend sidecar
       match app.shell().sidecar("pumpdash-backend") {
         Ok(cmd) => {
           match cmd.spawn() {

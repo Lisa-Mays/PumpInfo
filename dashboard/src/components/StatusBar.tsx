@@ -1,10 +1,9 @@
-import { useState, useEffect } from 'react';
-import type { GlucoseReading, PumpStatus, BolusEvent } from '../types/glucose';
+import type { GlucoseReading, PumpStatus, BolusEvent, ConnectionStatus } from '../types/glucose';
 import { formatTimestampFull, getTimeSince, calculateAverageBG, calculateTimeInRange } from '../utils/glucose';
 import { ThemeSwitcher } from './ThemeSwitcher';
+import { useTick } from '../hooks/useTick';
 
 interface Props {
-  currentReading: GlucoseReading | null;
   history: GlucoseReading[];
   pumpStatus: PumpStatus;
   lastBolus: BolusEvent | null;
@@ -32,9 +31,9 @@ function Pill({ label, value, unit, accent }: { label: string; value: string | n
   );
 }
 
-export function TopBar({ history, iob, dailyCarbs, status }: Pick<Props, 'history' | 'iob' | 'dailyCarbs'> & { status: 'connected' | 'connecting' | 'disconnected' }) {
-  // Always calculate from last 24h regardless of chart time range
-  // eslint-disable-next-line react-hooks/purity -- time-window anchor; freshness comes from re-renders on new readings
+export function TopBar({ history, iob, dailyCarbs, status }: Pick<Props, 'history' | 'iob' | 'dailyCarbs'> & { status: Exclude<ConnectionStatus, 'error'> }) {
+  // stats always come from the last 24h regardless of chart time range
+  // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
   const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
   const last24h = history.filter(r => r.timestamp.getTime() >= cutoff24h);
   const avgBG = calculateAverageBG(last24h);
@@ -69,12 +68,7 @@ export function TopBar({ history, iob, dailyCarbs, status }: Pick<Props, 'histor
 }
 
 export function BottomBar({ pumpStatus, lastBolus }: Pick<Props, 'pumpStatus' | 'lastBolus'>) {
-  // re-render every 15s so getTimeSince stays fresh
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setTick(t => t + 1), 15000);
-    return () => clearInterval(timer);
-  }, []);
+  useTick(15000); // re-render every 15s so getTimeSince stays fresh
 
   const bolusText = lastBolus
     ? `${lastBolus.units}U${lastBolus.carbs ? ` (${lastBolus.carbs}g)` : ''} · ${getTimeSince(lastBolus.timestamp)}`

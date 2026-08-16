@@ -1,22 +1,18 @@
-import { useState, useEffect } from 'react';
-import type { GlucoseReading } from '../types/glucose';
+import type { GlucoseReading, ConnectionStatus } from '../types/glucose';
 import { getGlucoseColor, getTrendColor, getTimeSinceWithClock } from '../utils/glucose';
 import { useTheme } from '../themes/ThemeContext';
+import { useTick } from '../hooks/useTick';
 
 const STALE_COLOR = '#a855f7'; // purple for stale data
 
 interface Props {
   reading: GlucoseReading | null;
-  status: 'connected' | 'connecting' | 'error' | 'disconnected';
+  status: ConnectionStatus;
 }
 
 export function GlucoseDisplay({ reading, status }: Props) {
   const { themeId } = useTheme();
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setTick(t => t + 1), 15000);
-    return () => clearInterval(timer);
-  }, []);
+  useTick(15000); // keep "N minutes ago" fresh
 
   if (status === 'disconnected') {
     return (

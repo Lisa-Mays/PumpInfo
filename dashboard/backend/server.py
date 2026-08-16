@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import logging.handlers
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
@@ -26,11 +27,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from demo_data import DemoGlucoseSimulator, generate_demo_pump_state
+from event_decoder import decode_events
 from tandem_poller import TandemPoller, DemoTandemPoller
 from pump_estimator import estimate_pump_state
 import secure_creds
 
-app = FastAPI(title="PumpDash Backend")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await startup()
+    yield
+    await shutdown()
+
+
+app = FastAPI(title="PumpDash Backend", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -107,6 +117,11 @@ class TandemCreds(BaseModel):
 
 
 # helpers
+async def _in_executor(fn, *args):
+    """run a blocking call on the default thread pool."""
+    return await asyncio.get_running_loop().run_in_executor(None, lambda: fn(*args))
+
+
 async def broadcast(message: dict):
     """push to all ws clients. piggyback pump update on glucose updates."""
 
@@ -132,6 +147,28 @@ async def broadcast(message: dict):
                         await ws.send_json({"type": "pump_update", "data": estimated})
                     except Exception:
                         pass
+
+
+async def _activate_tandem(mgr) -> Optional[dict]:
+    """install mgr as the active tandem manager, (re)start its poller, and
+    broadcast the first pump snapshot. caller must hold _tandem_init_lock."""
+    global tandem_mgr, tandem_poller
+    if tandem_mgr and tandem_mgr is not mgr:
+        try:
+            tandem_mgr.close()
+        except Exception:
+            pass
+    tandem_mgr = mgr
+    if tandem_poller:
+        tandem_poller.stop()
+    tandem_poller = TandemPoller(mgr, broadcast_fn=broadcast)
+    tandem_poller.start()
+
+    # fetch pump data now, don't wait for the 5-min poller
+    pump_data = await _in_executor(mgr.get_latest_pump_data)
+    if pump_data:
+        await broadcast({"type": "pump_update", "data": pump_data})
+    return pump_data
 
 
 # dexcom endpoints
@@ -199,13 +236,11 @@ async def dexcom_history(hours: int = 3):
     if DEMO_MODE:
         state = dexcom_poller.get_current_state(hours=hours)
     else:
-        loop = asyncio.get_event_loop()
         minutes = hours * 60
         max_count = hours * 12
         try:
-            readings = await loop.run_in_executor(
-                None,
-                lambda: dexcom_poller.dexcom.get_glucose_readings(minutes, max_count),
+            readings = await _in_executor(
+                dexcom_poller.dexcom.get_glucose_readings, minutes, max_count
             )
             from dexcom_client import reading_to_dict
             history = [reading_to_dict(r) for r in readings if r]
@@ -222,7 +257,7 @@ async def dexcom_history(hours: int = 3):
 # tandem endpoints
 @app.post("/tandem/connect")
 async def tandem_connect(creds: TandemCreds):
-    global tandem_mgr, tandem_poller, demo_pump_state
+    global tandem_poller, demo_pump_state
 
     if DEMO_MODE:
         demo_pump_state = generate_demo_pump_state()
@@ -235,31 +270,15 @@ async def tandem_connect(creds: TandemCreds):
     async with _tandem_init_lock:
         try:
             from tandem_client import TandemManager
-            loop = asyncio.get_event_loop()
             mgr = TandemManager(creds.email, creds.password)
-            await loop.run_in_executor(None, mgr.authenticate)
+            await _in_executor(mgr.authenticate)
             try:
                 secure_creds.save_tandem_creds(creds.email, creds.password)
             except Exception as e:
                 log.warning(f"[Tandem] Could not save credentials to keychain: {e}")
-            if tandem_mgr:
-                try:
-                    tandem_mgr.close()
-                except Exception:
-                    pass
-            tandem_mgr = mgr
 
-            if tandem_poller:
-                tandem_poller.stop()
-            tandem_poller = TandemPoller(mgr, broadcast_fn=broadcast)
-            tandem_poller.start()
-
-            # fetch pump data now, don't wait for the 5-min poller
-            meta = await loop.run_in_executor(None, mgr.fetch_metadata)
-            pump_data = await loop.run_in_executor(None, mgr.get_latest_pump_data)
-            if pump_data:
-                await broadcast({"type": "pump_update", "data": pump_data})
-
+            meta = await _in_executor(mgr.fetch_metadata)
+            await _activate_tandem(mgr)
             return {"status": "connected", "metadata": meta}
         except ConnectionError as e:
             raise HTTPException(status_code=401, detail=str(e))
@@ -272,9 +291,8 @@ async def tandem_status():
         return {"status": "connected", "pump": demo_pump_state}
     if not tandem_mgr:
         return {"status": "disconnected"}
-    loop = asyncio.get_event_loop()
-    meta = await loop.run_in_executor(None, tandem_mgr.fetch_metadata)
-    pump_data = await loop.run_in_executor(None, tandem_mgr.get_latest_pump_data)
+    meta = await _in_executor(tandem_mgr.fetch_metadata)
+    pump_data = await _in_executor(tandem_mgr.get_latest_pump_data)
     return {"status": "connected", "metadata": meta, "pump": pump_data}
 
 @app.post("/tandem/sync")
@@ -290,17 +308,11 @@ async def tandem_sync(days: int = 7):
     now = datetime.now(timezone.utc)
     min_date = (now - timedelta(days=days)).strftime("%Y-%m-%d")
     max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-    loop = asyncio.get_event_loop()
-    raw_data = await loop.run_in_executor(
-        None, lambda: tandem_mgr.fetch_pump_events(min_date, max_date)
-    )
+    raw_data = await _in_executor(tandem_mgr.fetch_pump_events, min_date, max_date)
     if raw_data is None:
         raise HTTPException(status_code=500, detail="Failed to fetch pump events")
-    from event_decoder import decode_events
     events = decode_events(raw_data)
-    pump_state = await loop.run_in_executor(
-        None, lambda: tandem_mgr.extract_pump_state(events)
-    )
+    pump_state = await _in_executor(tandem_mgr.extract_pump_state, events)
     await broadcast({"type": "pump_update", "data": pump_state})
     return {"status": "ok", "event_count": len(events), "pump": pump_state}
 
@@ -330,7 +342,6 @@ if DEBUG_ENDPOINTS:
             debug["pump_state_iob"] = ps.get("iob") if isinstance(ps, dict) else None
             debug["pump_state_lastEvent"] = ps.get("lastEventTimestamp") if isinstance(ps, dict) else None
             debug["pump_state_recentBoluses"] = len(ps.get("recentBoluses", [])) if isinstance(ps, dict) else None
-            # Check if events were decoded
             last_events = tandem_mgr._last_events
             debug["last_events_count"] = len(last_events) if last_events else 0
             if last_events:
@@ -339,7 +350,6 @@ if DEBUG_ENDPOINTS:
                     name = e.get("name", "unknown")
                     event_names[name] = event_names.get(name, 0) + 1
                 debug["event_types"] = event_names
-                # Show last 3 LID_DAILY_BASAL events
                 basals = [e for e in last_events if e.get("name") == "LID_DAILY_BASAL"]
                 if basals:
                     debug["last_basal_events"] = basals[-3:]
@@ -351,14 +361,11 @@ if DEBUG_ENDPOINTS:
         if not tandem_mgr:
             return {"error": "Tandem not connected"}
         try:
-            loop = asyncio.get_event_loop()
             now = datetime.now(timezone.utc)
             min_date = (now - timedelta(days=1)).strftime("%Y-%m-%d")
             max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-            meta = await loop.run_in_executor(None, tandem_mgr.fetch_metadata)
-            raw = await loop.run_in_executor(
-                None, lambda: tandem_mgr.fetch_pump_events(min_date, max_date)
-            )
+            meta = await _in_executor(tandem_mgr.fetch_metadata)
+            raw = await _in_executor(tandem_mgr.fetch_pump_events, min_date, max_date)
             if raw is None:
                 return {
                     "error": "fetch_pump_events returned None",
@@ -369,7 +376,6 @@ if DEBUG_ENDPOINTS:
                     "metadata": meta,
                     "log_path": str(LOG_PATH) if LOG_PATH else None,
                 }
-            from event_decoder import decode_events
             events = decode_events(raw)
             return {
                 "status": "ok",
@@ -492,9 +498,8 @@ async def websocket_endpoint(ws: WebSocket):
         state = dexcom_poller.get_current_state()
         await ws.send_json({"type": "glucose_update", "data": state})
 
-    loop = asyncio.get_event_loop()
     pump_data = demo_pump_state if DEMO_MODE else (
-        await loop.run_in_executor(None, tandem_mgr.get_latest_pump_data) if tandem_mgr else None
+        await _in_executor(tandem_mgr.get_latest_pump_data) if tandem_mgr else None
     )
     if pump_data:
         estimated = estimate_pump_state(pump_data) if not DEMO_MODE else pump_data
@@ -503,10 +508,7 @@ async def websocket_endpoint(ws: WebSocket):
         # backend might still be fetching, retry after a delay
         async def retry_pump():
             await asyncio.sleep(5)
-            pd = (
-                await asyncio.get_event_loop().run_in_executor(None, tandem_mgr.get_latest_pump_data)
-                if tandem_mgr else None
-            )
+            pd = await _in_executor(tandem_mgr.get_latest_pump_data) if tandem_mgr else None
             if pd:
                 estimated = estimate_pump_state(pd)
                 try:
@@ -532,8 +534,7 @@ async def websocket_endpoint(ws: WebSocket):
         log.info(f"[WS] Client disconnected ({len(connected_clients)} total)")
 
 
-# startup/shutdown
-@app.on_event("startup")
+# startup/shutdown, wired through the lifespan context manager above
 async def startup():
     global dexcom_poller, tandem_poller, demo_pump_state
 
@@ -564,32 +565,23 @@ async def startup():
     tan_creds = secure_creds.load_tandem_creds()
     if tan_creds:
         async def tandem_background_init():
-            global tandem_mgr, tandem_poller
             async with _tandem_init_lock:
                 try:
                     from tandem_client import TandemManager
-                    loop = asyncio.get_event_loop()
                     mgr = TandemManager(tan_creds["email"], tan_creds["password"])
                     # Run auth in thread so it doesn't block the event loop
-                    ok = await loop.run_in_executor(None, mgr.authenticate)
+                    ok = await _in_executor(mgr.authenticate)
                     if ok:
-                        tandem_mgr = mgr
                         log.info(f"[Startup] Tandem authenticated (device={mgr.device_id})")
-                        tandem_poller = TandemPoller(mgr, broadcast_fn=broadcast)
-                        tandem_poller.start()
-                        log.info("[Startup] Tandem poller started")
-                        # Fetch data in thread
-                        pump_data = await loop.run_in_executor(None, mgr.get_latest_pump_data)
+                        pump_data = await _activate_tandem(mgr)
                         if pump_data:
                             log.info(f"[Startup] Tandem data ready - battery={pump_data.get('batteryPercent')}% iob={pump_data.get('iob')}")
-                            await broadcast({"type": "pump_update", "data": pump_data})
                         else:
                             log.info("[Startup] Tandem auth OK but no pump data - poller will retry")
                 except Exception as e:
                     log.error(f"[Startup] Tandem auto-connect failed: {e}", exc_info=True)
         _track_task(asyncio.ensure_future(tandem_background_init()))
 
-@app.on_event("shutdown")
 async def shutdown():
     if dexcom_poller:
         dexcom_poller.stop()

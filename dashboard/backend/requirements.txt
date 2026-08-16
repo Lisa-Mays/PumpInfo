@@ -1,8 +1,8 @@
-fastapi==0.115.0
-uvicorn[standard]==0.30.0
+fastapi==0.141.1
+uvicorn[standard]==0.52.3
 pydexcom==0.5.1
-requests==2.32.3
+requests==2.34.2
 urllib3>=2,<3
-PyJWT[crypto]==2.10.1
-pydantic==2.9.0
-keyring==25.4.1
+PyJWT[crypto]==2.13.0
+pydantic==2.13.4
+keyring==25.7.0

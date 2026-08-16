@@ -59,15 +59,16 @@ export default function App() {
     try { localStorage.removeItem(LOGIN_KEY); } catch {}
   }, [backend]);
 
-  // Auto-detect if data starts flowing (backend auto-connected from keychain)
+  // Backend may auto-connect from the keychain; flowing data counts as logged in
+  const loggedIn = isLoggedIn || (backend.dexcomConnected && backend.currentReading != null);
+
   useEffect(() => {
-    if (!isLoggedIn && backend.dexcomConnected && backend.currentReading) {
-      setIsLoggedIn(true);
+    if (loggedIn) {
       try { localStorage.setItem(LOGIN_KEY, '1'); } catch {}
     }
-  }, [isLoggedIn, backend.dexcomConnected, backend.currentReading]);
+  }, [loggedIn]);
 
-  if (!isLoggedIn) {
+  if (!loggedIn) {
     return (
       <LoginScreen
         onConnect={handleConnect}

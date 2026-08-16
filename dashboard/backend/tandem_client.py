@@ -21,7 +21,7 @@ from jwt import exceptions as jwt_exceptions
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from event_decoder import decode_events
+from event_decoder import DECODERS, decode_events
 
 LOGIN = "https://tdcservices.tandemdiabetes.com/accounts/api/login"
 AUTH = "https://tdcservices.tandemdiabetes.com/accounts/api/connect/authorize"
@@ -76,7 +76,7 @@ class TandemManager:
             if not force and self.access_token and not _token_expired(self.access_token):
                 return True
 
-            # Step 1: Pre-login
+            # pre-login
             self.sess.post(
                 LOGIN,
                 json={"username": self.email, "password": self.password},
@@ -84,7 +84,7 @@ class TandemManager:
                 timeout=REQUEST_TIMEOUT,
             ).raise_for_status()
 
-            # Step 2: PKCE challenge
+            # PKCE
             verifier = base64.urlsafe_b64encode(os.urandom(64)).decode().rstrip("=")
             challenge = base64.urlsafe_b64encode(
                 hashlib.sha256(verifier.encode()).digest()
@@ -99,7 +99,7 @@ class TandemManager:
             final_url = self.sess.get(auth_url, headers=HDR, allow_redirects=True, timeout=REQUEST_TIMEOUT).url
             code = urllib.parse.parse_qs(urllib.parse.urlparse(final_url).query)["code"][0]
 
-            # Step 3: Exchange code for tokens
+            # exchange code for tokens
             tok = self.sess.post(
                 TOKEN,
                 data={
@@ -116,7 +116,7 @@ class TandemManager:
             self.access_token = tok["access_token"]
             self.id_token = tok["id_token"]
 
-            # Step 4: Decode ID token for pumperId
+            # verify id_token with leeway; extract pumperId
             kid = jwt.get_unverified_header(self.id_token)["kid"]
             jwk_set = self.sess.get(JWKS, timeout=REQUEST_TIMEOUT).json()["keys"]
             key = next(RSAAlgorithm.from_jwk(json.dumps(k)) for k in jwk_set if k["kid"] == kid)
@@ -135,7 +135,7 @@ class TandemManager:
                 )
 
             self.pumper_id = claims["pumperId"]
-            log.info(f"[Tandem] Authenticated. PumperId: {self.pumper_id}")
+            log.info("[Tandem] Authenticated")
             return True
 
         except requests.HTTPError as e:
@@ -178,8 +178,8 @@ class TandemManager:
                 log.warning("[Tandem] Metadata returned empty")
                 return None
 
-            # Pick the device with the most recent upload (handles pump replacements)
-            # always re-evaluate, don't cache stale device selection
+            # pick the device with the most recent upload, re-evaluated on every
+            # call so a replacement pump takes over automatically
             best = None
             for device in data:
                 upload = device.get("lastUpload", {})
@@ -217,12 +217,9 @@ class TandemManager:
         if not self.device_id:
             return None
 
-        event_ids = ",".join([
-            "3","4","5","6","11","12","13","14","16","20","21","26","28","33","36","37",
-            "48","53","55","59","60","61","81","64","65","66","90","99","140","171","172",
-            "191","203","212","213","214","230","256","279","280","307","313","369","370",
-            "371","372","394","399","404","405","406","447","460","461",
-        ])
+        # only request events we can actually decode; the decoder registry is
+        # the single source of truth for which event ids are useful
+        event_ids = ",".join(str(i) for i in sorted(DECODERS))
 
         url = (
             f"{SRC}/api/reports/reportsfacade/pumpevents/{self.pumper_id}/{self.device_id}"
@@ -243,8 +240,12 @@ class TandemManager:
             log.error(f"[Tandem] event fetch error: {e}\n{tb}")
             return None
 
-    def extract_pump_state(self, events: list[dict]) -> dict:
-        """walk events and extract latest pump state."""
+    def extract_pump_state(self, events: list[dict], meta: Optional[dict] = None) -> dict:
+        """walk events and extract latest pump state.
+
+        pass `meta` (a fetch_metadata result) if the caller already has it,
+        otherwise it is fetched here to fill in lastUploadedAt.
+        """
         # deduplicate by sequence number (overlapping upload windows can repeat events)
         seen = set()
         deduped = []
@@ -276,11 +277,10 @@ class TandemManager:
         # timestamps are naive local, ts[:10] gives local date
         today_prefix = datetime.now().strftime("%Y-%m-%d")
 
-        # Walk events chronologically
         prev_battery_pct = None
         sorted_events = sorted(events, key=lambda e: e.get("seqNum", 0))
 
-        # Insulin tracking: cartridge fill amount minus all delivery since fill
+        # insulin tracking: cartridge fill amount minus all delivery since fill
         cartridge_fill_amount = 0.0
         cartridge_fill_ts = None
         bolus_since_fill = 0.0
@@ -308,7 +308,6 @@ class TandemManager:
                 if pct is not None:
                     prev_battery_pct = pct
 
-                # Track daily basal for insulin calculation
                 daily = evt.get("dailyTotalBasal", 0)
                 last_seen_daily_basal = daily
                 last_seen_daily_basal_ts = ts
@@ -395,15 +394,14 @@ class TandemManager:
                         basal_at_fill_time = last_seen_daily_basal
                     else:
                         basal_at_fill_time = 0.0
-                    # Reset counters for new cartridge
+                    # new cartridge, reset counters
                     bolus_since_fill = 0.0
                     basal_daily_peaks = {}
                     prime_since_fill = 0.0
 
-        # Calculate insulin remaining: fill amount minus all delivery since fill
         if cartridge_fill_amount > 0:
             total_basal = sum(basal_daily_peaks.values())
-            # Subtract pre-fill basal on the fill day (that insulin came from the OLD cartridge)
+            # pre-fill basal on the fill day came from the old cartridge, subtract it
             fill_day = cartridge_fill_ts[:10] if cartridge_fill_ts else ""
             if fill_day in basal_daily_peaks:
                 basal_daily_peaks[fill_day] = max(0, basal_daily_peaks[fill_day] - basal_at_fill_time)
@@ -425,7 +423,8 @@ class TandemManager:
                 pass
 
         # attach last upload time (when pump last had new data)
-        meta = self.fetch_metadata()
+        if meta is None:
+            meta = self.fetch_metadata()
         if meta and (meta.get("lastUploadedAt") or meta.get("maxDateWithEvents")):
             state["lastUploadedAt"] = meta.get("lastUploadedAt") or meta["maxDateWithEvents"]
 
@@ -446,16 +445,16 @@ class TandemManager:
         if self._pump_state:
             return self._pump_state
 
-        # Try a quick sync if we have no data
         log.info(f"[Tandem] No cached pump state, fetching fresh data (device_id={self.device_id})")
         now = datetime.now(timezone.utc)
         min_date = (now - timedelta(days=7)).strftime("%Y-%m-%d")
         max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
 
+        meta = self.fetch_metadata()
         raw = self.fetch_pump_events(min_date, max_date)
         if raw:
             events = decode_events(raw)
             log.info(f"[Tandem] Decoded {len(events)} events from device {self.device_id}")
-            return self.extract_pump_state(events)
+            return self.extract_pump_state(events, meta)
         log.warning(f"[Tandem] No event data returned for device {self.device_id}")
         return None

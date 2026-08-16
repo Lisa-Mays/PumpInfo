@@ -39,8 +39,7 @@ def _calculate_bolus_iob(recent_boluses: list, at_time: datetime) -> float:
             continue
         try:
             delivered_at = datetime.fromisoformat(ts_str)
-            ref = at_time
-            age_minutes = (ref - delivered_at).total_seconds() / 60
+            age_minutes = (at_time - delivered_at).total_seconds() / 60
             if age_minutes < 0:
                 age_minutes = 0
             remaining = units * percent_effect_remaining(age_minutes)

@@ -1,7 +1,7 @@
 // ws hook for backend connection. all data logic is in python.
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { GlucoseReading, PumpStatus, BolusEvent, DexcomCredentials } from '../types/glucose';
+import type { GlucoseReading, PumpStatus, BolusEvent, DexcomCredentials, ConnectionStatus } from '../types/glucose';
 import { parseTimestamp } from '../utils/glucose';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
@@ -19,7 +19,7 @@ interface BackendState {
   lastBolus: BolusEvent | null;
   iob: number | null;
   dailyCarbs: number | null;
-  connectionStatus: 'connected' | 'connecting' | 'error' | 'disconnected';
+  connectionStatus: ConnectionStatus;
   dexcomConnected: boolean;
   tandemConnected: boolean;
   lastError: string | null;
@@ -93,47 +93,44 @@ export function useBackend() {
 
   const isStartupPhase = () => Date.now() - startTimeRef.current < STARTUP_GRACE;
 
+  // apply a raw pump payload to state (shared by ws pump_update and http poll)
+  const applyPumpData = useCallback((p: Record<string, unknown>) => {
+    tandemConnectedRef.current = true;
+    setState(prev => ({
+      ...prev,
+      pumpStatus: parsePumpStatus(p),
+      lastBolus: parseBolus((p.lastBolus as Record<string, unknown> | null) ?? null),
+      iob: (p.iob as number | null) ?? null,
+      dailyCarbs: (p.dailyCarbs as number | null) ?? null,
+      tandemConnected: true,
+    }));
+  }, []);
+
   // poll http for pump data, retries every 5s until it arrives
   const pollPumpData = useCallback(async () => {
+    const scheduleRetry = () => {
+      if (pollCancelledRef.current) return;
+      pumpRetryRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+    };
     try {
       const resp = await fetch(`${API_URL}/tandem/status`);
       if (!resp.ok) {
-        if (pollCancelledRef.current) return;
-        pumpRetryRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+        scheduleRetry();
         return;
       }
       const data = await resp.json();
-      if (data.pump) {
-        // got pump object, check if it has real data
-        const p = data.pump;
-        const hasData = p.batteryPercent !== null || p.iob !== null || p.lastBolus !== null || p.insulinRemaining !== null;
-        if (hasData) {
-          // got actual pump data, stop polling
-          tandemConnectedRef.current = true;
-          setState(prev => ({
-            ...prev,
-            pumpStatus: parsePumpStatus(p),
-            lastBolus: parseBolus(p.lastBolus),
-            iob: p.iob ?? null,
-            dailyCarbs: p.dailyCarbs ?? null,
-            tandemConnected: true,
-          }));
-        } else {
-          // pump object but all nulls, keep polling
-          if (pollCancelledRef.current) return;
-          pumpRetryRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
-        }
+      // backend returns an all-null pump object until its first tandem sync
+      const p = data.pump;
+      const hasData = p && (p.batteryPercent !== null || p.iob !== null || p.lastBolus !== null || p.insulinRemaining !== null);
+      if (hasData) {
+        applyPumpData(p);
       } else {
-        // no pump at all, keep polling
-        if (pollCancelledRef.current) return;
-        pumpRetryRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+        scheduleRetry();
       }
     } catch {
-      // backend not responding, keep trying
-      if (pollCancelledRef.current) return;
-      pumpRetryRef.current = setTimeout(pollPumpData, PUMP_POLL_INTERVAL);
+      scheduleRetry();
     }
-  }, []);
+  }, [applyPumpData]);
 
   const requestHistory = useCallback(async (hours: number) => {
     try {
@@ -159,7 +156,7 @@ export function useBackend() {
       // (re)load 24h history on every connect/reconnect
       requestHistory(24);
 
-      // If no pump data received via WebSocket within 10 seconds, poll HTTP
+      // fall back to http polling if pump data never shows up over ws
       pumpPollStartRef.current = setTimeout(() => {
         if (!tandemConnectedRef.current) {
           pollCancelledRef.current = false;
@@ -197,15 +194,7 @@ export function useBackend() {
             clearTimeout(pumpRetryRef.current);
             pumpRetryRef.current = null;
           }
-          tandemConnectedRef.current = true;
-          setState(prev => ({
-            ...prev,
-            pumpStatus: parsePumpStatus(data),
-            lastBolus: parseBolus(data.lastBolus),
-            iob: data.iob ?? null,
-            dailyCarbs: data.dailyCarbs ?? null,
-            tandemConnected: true,
-          }));
+          applyPumpData(data);
         }
       } catch (err) {
         console.error('[WS] Parse error:', err);
@@ -222,12 +211,11 @@ export function useBackend() {
     };
 
     ws.onerror = () => {
-      // Suppress error messages during startup grace period
       if (!isStartupPhase()) {
         setState(prev => ({ ...prev, connectionStatus: 'error', lastError: 'WebSocket error' }));
       }
     };
-  }, [pollPumpData, requestHistory]);
+  }, [applyPumpData, pollPumpData, requestHistory]);
 
   const connectDexcom = useCallback(async (creds: DexcomCredentials) => {
     try {
@@ -271,7 +259,6 @@ export function useBackend() {
     }
   }, []);
 
-  // Delay first WebSocket connection to give backend time to start
   useEffect(() => {
     const startupTimer = setTimeout(connectWebSocket, STARTUP_DELAY);
     return () => {

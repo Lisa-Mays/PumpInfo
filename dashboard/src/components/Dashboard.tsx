@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import type { GlucoseReading, PumpStatus, BolusEvent } from '../types/glucose';
+import type { GlucoseReading, PumpStatus, BolusEvent, ConnectionStatus } from '../types/glucose';
 import { GlucoseDisplay } from './GlucoseDisplay';
 import { GlucoseChart, type TimeRange } from './GlucoseChart';
 import { TopBar, BottomBar } from './StatusBar';
@@ -7,7 +7,7 @@ import { TopBar, BottomBar } from './StatusBar';
 interface Props {
   currentReading: GlucoseReading | null;
   history: GlucoseReading[];
-  status: 'connected' | 'connecting' | 'error' | 'disconnected';
+  status: ConnectionStatus;
   pumpStatus: PumpStatus;
   lastBolus: BolusEvent | null;
   iob: number | null;
@@ -28,7 +28,6 @@ export function Dashboard({
     return 12;
   });
 
-  // Persist time range selection
   useEffect(() => {
     try { localStorage.setItem('pumpdash_time_range', String(timeRange)); } catch {}
   }, [timeRange]);

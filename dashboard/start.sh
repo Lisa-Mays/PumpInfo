@@ -30,7 +30,6 @@ python3 -m uvicorn server:app --host 127.0.0.1 --port 8765 &
 BACKEND_PID=$!
 echo "  Backend PID: $BACKEND_PID"
 
-# Cleanup on exit
 cleanup() {
   echo "  Shutting down backend..."
   kill $BACKEND_PID 2>/dev/null
@@ -53,7 +52,7 @@ if [ "$BACKEND_READY" -ne 1 ]; then
   exit 1
 fi
 
-echo "  App bundle not found, running dev mode..."
+echo "  Starting Tauri dev mode..."
 cd "$SCRIPT_DIR"
 export PATH="$HOME/.cargo/bin:$PATH"
 npx tauri dev

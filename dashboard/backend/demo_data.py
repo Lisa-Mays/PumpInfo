@@ -1,7 +1,6 @@
 """
-Demo data generator for PumpDash.
-Simulates realistic glucose readings and pump data for UI development.
-Supports up to 24 hours of history.
+demo data generator. simulated glucose + pump state for UI development,
+up to 24h of history.
 """
 
 import asyncio
@@ -41,7 +40,6 @@ class DemoGlucoseSimulator:
         self._task: Optional[asyncio.Task] = None
         self._callback: Optional[Callable] = None
 
-        # Pre-generate full 24hrs of history (288 readings at 5-min intervals)
         self._generate_history(hours=24)
 
     def _generate_history(self, hours: int = 24):

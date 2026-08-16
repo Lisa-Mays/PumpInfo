@@ -11,6 +11,8 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
+from event_decoder import decode_events
+
 log = logging.getLogger("pumpdash")
 
 CHECK_INTERVAL = 5 * 60  # 5 minutes
@@ -31,7 +33,7 @@ class TandemPoller:
 
         DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-        # Load last known max event from log
+        # restore last seen max event so a restart doesn't re-announce old data
         if PATTERN_LOG.exists():
             try:
                 with open(PATTERN_LOG, encoding="utf-8") as f:
@@ -71,7 +73,6 @@ class TandemPoller:
     async def _poll_loop(self):
         loop = asyncio.get_event_loop()
 
-        # Initial check right away
         await self._check(loop)
 
         while self._running:
@@ -96,7 +97,6 @@ class TandemPoller:
                 log.info(f"[TandemPoller] New data - maxEvent: {max_event_ts}")
                 self._last_max_event = max_event_ts
 
-                # Pull full events
                 now = datetime.now(timezone.utc)
                 min_date = (now - timedelta(days=7)).strftime("%Y-%m-%d")
                 max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -105,9 +105,8 @@ class TandemPoller:
                     None, lambda: self.mgr.fetch_pump_events(min_date, max_date)
                 )
                 if raw:
-                    from event_decoder import decode_events
                     events = decode_events(raw)
-                    pump_state = self.mgr.extract_pump_state(events)
+                    pump_state = self.mgr.extract_pump_state(events, meta)
 
                     if self.broadcast:
                         await self.broadcast({"type": "pump_update", "data": pump_state})
@@ -138,11 +137,10 @@ class TandemPoller:
                 except json.JSONDecodeError:
                     continue
 
-        # Calculate intervals
         intervals = []
         for i in range(1, len(detections)):
-            t1 = datetime.fromisoformat(detections[i - 1].replace("Z", "+00:00") if "Z" in detections[i - 1] else detections[i - 1])
-            t2 = datetime.fromisoformat(detections[i].replace("Z", "+00:00") if "Z" in detections[i] else detections[i])
+            t1 = datetime.fromisoformat(detections[i - 1].replace("Z", "+00:00"))
+            t2 = datetime.fromisoformat(detections[i].replace("Z", "+00:00"))
             mins = (t2 - t1).total_seconds() / 60
             if 3 < mins < 240:
                 intervals.append(round(mins, 1))
