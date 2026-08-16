@@ -61,4 +61,5 @@ export interface PumpStatus {
   lowThreshold?: number;   // pump-profile low glucose threshold (mg/dL)
   userMode?: 'standard' | 'sleep' | 'exercise';  // absent = unknown
   controlIq?: 'on' | 'off' | 'suspended';        // absent = unknown
+  currentBasalRate?: number;  // commanded basal rate (u/h), 0 while suspended
 }

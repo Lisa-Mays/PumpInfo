@@ -113,7 +113,11 @@ def estimate_pump_state(pump_state: dict) -> dict:
 
     # --- Estimate insulin remaining ---
     remaining = pump_state.get("insulinRemaining")
-    basal_rate = pump_state.get("lastBasalRate")
+    # currentBasalRate (control-iq commanded rate, event 279, 0.0 while
+    # suspended) beats lastBasalRate from the daily-basal event when present
+    basal_rate = pump_state.get("currentBasalRate")
+    if basal_rate is None:
+        basal_rate = pump_state.get("lastBasalRate")
 
     if remaining is not None and basal_rate is not None and basal_rate > 0:
         basal_used = basal_rate * (elapsed_minutes / 60)

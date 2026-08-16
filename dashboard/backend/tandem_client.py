@@ -146,6 +146,12 @@ EVENT_MAP: dict = {
         "remainingChargeCapacity": "remainingCapacity",
         "fullChargeCapacity": "fullCapacity",
     }),
+    # control-iq commanded basal rate, ~every 5 min; milli-units/hour
+    # (500 = 0.5 u/h)
+    279: ("LID_CIQ_BASAL_RATE", {
+        "commandedRate": "commandedRate",
+        "commandedRateSource": "commandedRateSource",
+    }),
 }
 # deliberately excluded: 63 (tubing filled) and 64 (bolus requested msg1);
 # the old pipeline never consumed them, and 64's carbAmount would double
@@ -450,6 +456,8 @@ class TandemManager:
         last_seen_daily_basal = 0.0  # running tracker of the latest dailyTotalBasal value
         last_seen_daily_basal_ts = None  # timestamp of that dailyTotalBasal event
         prime_since_fill = 0.0
+        ciq_commanded_rate = None  # newest 279 commandedRate (milli-units/hour)
+        pumping_suspended = False  # newest suspend (11) vs resume (12) wins
 
         for evt in sorted_events:
             name = evt.get("name", "")
@@ -554,6 +562,17 @@ class TandemManager:
                 # key stays absent when no 229 in the window (frontend = unknown)
                 state["userMode"] = USER_MODES.get(evt.get("currentUserMode"), "standard")
 
+            elif name == "LID_CIQ_BASAL_RATE":
+                # events are seqNum-sorted, so the newest commanded rate wins
+                if evt.get("commandedRate") is not None:
+                    ciq_commanded_rate = evt["commandedRate"]
+
+            elif name == "LID_PUMPING_SUSPENDED":
+                pumping_suspended = True
+
+            elif name == "LID_PUMPING_RESUMED":
+                pumping_suspended = False
+
             elif name == "LID_CIQ_STATE":
                 # rollup: suspended beats everything, then on needs closed loop
                 # preferred with sufficient params. absent when no 230 in window
@@ -592,6 +611,16 @@ class TandemManager:
         # than inferring it from the battery-percent transition
         if charge_stopped_ts is not None:
             state["lastChargeTime"] = charge_stopped_ts
+
+        # live commanded rate from 279 (u/h), zeroed while suspended. only
+        # improves the between-upload estimate and the displayed rate; the
+        # dailyTotalBasal accounting above stays ground truth for delivered
+        # basal inside the upload window. lastBasalRate rides along as fallback
+        if ciq_commanded_rate is not None:
+            if pumping_suspended:
+                state["currentBasalRate"] = 0.0
+            else:
+                state["currentBasalRate"] = round(ciq_commanded_rate / 1000.0, 3)
 
         if cartridge_fill_amount > 0:
             total_basal = sum(basal_daily_peaks.values())
