@@ -1,5 +1,5 @@
 import { ResponsiveContainer, Line, XAxis, YAxis, ReferenceLine, Tooltip, ComposedChart } from 'recharts';
-import type { GlucoseReading } from '../types/glucose';
+import type { GlucoseReading, GlucoseRange } from '../types/glucose';
 import { getGlucoseColor, formatTimestamp, DEFAULT_RANGES } from '../utils/glucose';
 import { useTheme } from '../themes/ThemeContext';
 
@@ -9,6 +9,7 @@ interface Props {
   history: GlucoseReading[];
   timeRange: TimeRange;
   onTimeRangeChange: (range: TimeRange) => void;
+  ranges?: GlucoseRange;
 }
 
 interface ChartPoint {
@@ -44,7 +45,7 @@ function CustomTooltip({ active, payload }: { active?: boolean; payload?: Array<
   );
 }
 
-export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
+export function GlucoseChart({ history, timeRange, onTimeRangeChange, ranges = DEFAULT_RANGES }: Props) {
   const { theme } = useTheme();
 
   // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
@@ -65,7 +66,7 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
   const data: ChartPoint[] = filtered.map(r => ({
     timeLabel: formatTimestamp(r.timestamp),
     value: r.value,
-    color: getGlucoseColor(r.value),
+    color: getGlucoseColor(r.value, ranges),
   }));
 
   const values = data.map(d => d.value);
@@ -100,8 +101,8 @@ export function GlucoseChart({ history, timeRange, onTimeRangeChange }: Props) {
             <YAxis domain={[minVal, maxVal]} stroke={axisColor} fontSize={10} tickLine={false}
               axisLine={false} ticks={[50, 70, 95, 140, 180, 220]} />
 
-            <ReferenceLine y={DEFAULT_RANGES.high} stroke={refHighColor} strokeDasharray="6 3" />
-            <ReferenceLine y={DEFAULT_RANGES.low} stroke={refLowColor} strokeDasharray="6 3" />
+            <ReferenceLine y={ranges.high} stroke={refHighColor} strokeDasharray="6 3" />
+            <ReferenceLine y={ranges.low} stroke={refLowColor} strokeDasharray="6 3" />
 
             <Tooltip content={<CustomTooltip />} />
 

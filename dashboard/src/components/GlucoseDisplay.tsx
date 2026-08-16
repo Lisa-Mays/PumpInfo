@@ -1,4 +1,4 @@
-import type { GlucoseReading, ConnectionStatus } from '../types/glucose';
+import type { GlucoseReading, GlucoseRange, ConnectionStatus } from '../types/glucose';
 import { getGlucoseColor, getTrendColor, getTimeSinceWithClock } from '../utils/glucose';
 import { useTheme } from '../themes/ThemeContext';
 import { useTick } from '../hooks/useTick';
@@ -8,9 +8,10 @@ const STALE_COLOR = '#a855f7'; // purple for stale data
 interface Props {
   reading: GlucoseReading | null;
   status: ConnectionStatus;
+  ranges?: GlucoseRange;
 }
 
-export function GlucoseDisplay({ reading, status }: Props) {
+export function GlucoseDisplay({ reading, status, ranges }: Props) {
   const { themeId } = useTheme();
   useTick(15000); // keep "N minutes ago" fresh
 
@@ -42,7 +43,7 @@ export function GlucoseDisplay({ reading, status }: Props) {
   }
 
   const { elapsed, clock, isStale } = getTimeSinceWithClock(reading.timestamp);
-  const displayColor = isStale ? STALE_COLOR : getGlucoseColor(reading.value);
+  const displayColor = isStale ? STALE_COLOR : getGlucoseColor(reading.value, ranges);
   const trendColor = isStale ? STALE_COLOR : getTrendColor(reading.trendArrow);
   const showPrompt = themeId === 'retro';
 

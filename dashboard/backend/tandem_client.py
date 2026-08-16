@@ -290,8 +290,10 @@ class TandemManager:
 
         returns {"lastUploadedAt", "maxDateWithEvents"}, the two keys the
         poller and extract_pump_state consume (names kept from the retired
-        pumpeventmetadata endpoint). also sets self.device_id to the
-        assignmentId of the pump with the newest upload.
+        pumpeventmetadata endpoint), plus "highThreshold"/"lowThreshold",
+        the user's configured glucose thresholds (mg/dL) from the profile.
+        also sets self.device_id to the assignmentId of the pump with the
+        newest upload.
         """
         if not self.pumper_id:
             return None
@@ -327,6 +329,8 @@ class TandemManager:
             return {
                 "lastUploadedAt": best.get("lastUploadDate"),
                 "maxDateWithEvents": best.get("maxDateOfEvents"),
+                "highThreshold": data.get("highGlucoseThreshold"),
+                "lowThreshold": data.get("lowGlucoseThreshold"),
             }
         except Exception as e:
             log.warning(f"[Tandem] Metadata error: {e}")
@@ -584,6 +588,11 @@ class TandemManager:
             meta = self.fetch_metadata()
         if meta and (meta.get("lastUploadedAt") or meta.get("maxDateWithEvents")):
             state["lastUploadedAt"] = meta.get("lastUploadedAt") or meta["maxDateWithEvents"]
+        # pump-profile glucose thresholds ride along when the profile has them
+        if meta:
+            for key in ("highThreshold", "lowThreshold"):
+                if meta.get(key) is not None:
+                    state[key] = meta[key]
 
         with self._lock:
             self._pump_state = state

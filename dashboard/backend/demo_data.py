@@ -167,4 +167,6 @@ def generate_demo_pump_state() -> dict:
         },
         "iob": round(random.uniform(0.2, 4.5), 2),
         "dailyCarbs": random.randint(80, 220),
+        "highThreshold": 180,
+        "lowThreshold": 70,
     }

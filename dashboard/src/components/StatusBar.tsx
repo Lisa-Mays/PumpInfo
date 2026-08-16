@@ -1,4 +1,4 @@
-import type { GlucoseReading, PumpStatus, BolusEvent, ConnectionStatus } from '../types/glucose';
+import type { GlucoseReading, GlucoseRange, PumpStatus, BolusEvent, ConnectionStatus } from '../types/glucose';
 import { formatTimestampFull, getTimeSince, calculateAverageBG, calculateTimeInRange } from '../utils/glucose';
 import { ThemeSwitcher } from './ThemeSwitcher';
 import { useTick } from '../hooks/useTick';
@@ -31,13 +31,13 @@ function Pill({ label, value, unit, accent }: { label: string; value: string | n
   );
 }
 
-export function TopBar({ history, iob, dailyCarbs, status }: Pick<Props, 'history' | 'iob' | 'dailyCarbs'> & { status: Exclude<ConnectionStatus, 'error'> }) {
+export function TopBar({ history, iob, dailyCarbs, status, ranges }: Pick<Props, 'history' | 'iob' | 'dailyCarbs'> & { status: Exclude<ConnectionStatus, 'error'>; ranges?: GlucoseRange }) {
   // stats always come from the last 24h regardless of chart time range
   // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
   const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
   const last24h = history.filter(r => r.timestamp.getTime() >= cutoff24h);
   const avgBG = calculateAverageBG(last24h);
-  const tir = calculateTimeInRange(last24h);
+  const tir = calculateTimeInRange(last24h, ranges);
 
   const statusColor = status === 'connected' ? 'var(--glucose-in-range)'
     : status === 'connecting' ? 'var(--glucose-high)'

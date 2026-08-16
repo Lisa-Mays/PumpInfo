@@ -57,4 +57,6 @@ export interface PumpStatus {
   lastSiteChange: Date | null;
   lastUploadTime: Date | null;
   activeExtendedBolus: ActiveExtendedBolus | null;
+  highThreshold?: number;  // pump-profile high glucose threshold (mg/dL)
+  lowThreshold?: number;   // pump-profile low glucose threshold (mg/dL)
 }

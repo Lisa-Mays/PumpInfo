@@ -55,6 +55,8 @@ function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
     lastSiteChange: raw.lastSiteChange ? parseTimestamp(raw.lastSiteChange as string | number) : null,
     lastUploadTime: raw.lastUploadedAt ? parseTimestamp(raw.lastUploadedAt as string | number) : null,
     activeExtendedBolus,
+    highThreshold: raw.highThreshold != null ? (raw.highThreshold as number) : undefined,
+    lowThreshold: raw.lowThreshold != null ? (raw.lowThreshold as number) : undefined,
   };
 }
 

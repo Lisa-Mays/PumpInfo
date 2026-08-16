@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import type { GlucoseReading, PumpStatus, BolusEvent, ConnectionStatus } from '../types/glucose';
+import { DEFAULT_RANGES } from '../utils/glucose';
 import { GlucoseDisplay } from './GlucoseDisplay';
 import { GlucoseChart, type TimeRange } from './GlucoseChart';
 import { TopBar, BottomBar } from './StatusBar';
@@ -37,14 +38,21 @@ export function Dashboard({
     onRequestHistory(24);
   }, [onRequestHistory]);
 
+  // pump-profile thresholds override the defaults when the pump reports them
+  const ranges = {
+    ...DEFAULT_RANGES,
+    ...(pumpStatus.highThreshold ? { high: pumpStatus.highThreshold } : {}),
+    ...(pumpStatus.lowThreshold ? { low: pumpStatus.lowThreshold } : {}),
+  };
+
   return (
     <div className="flex flex-col h-screen overflow-hidden" style={{ background: 'var(--bg-primary)' }}>
-      <TopBar history={history} iob={iob} dailyCarbs={dailyCarbs} status={status === 'error' ? 'disconnected' : status} />
+      <TopBar history={history} iob={iob} dailyCarbs={dailyCarbs} ranges={ranges} status={status === 'error' ? 'disconnected' : status} />
 
       <div className="flex flex-1 min-h-0">
         <div className="w-56 flex-shrink-0 flex flex-col" style={{ borderRight: '1px solid var(--border)', background: 'var(--bg-sidebar)' }}>
           <div className="flex-1 flex items-center justify-center px-2">
-            <GlucoseDisplay reading={currentReading} status={status} />
+            <GlucoseDisplay reading={currentReading} status={status} ranges={ranges} />
           </div>
           <button onClick={onDisconnect}
             className="mx-3 mb-2 py-1 text-[10px] border border-transparent rounded transition-colors"
@@ -58,7 +66,7 @@ export function Dashboard({
 
         <div className="flex-1 p-2 min-w-0">
           <div className="h-full rounded-xl p-2" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
-            <GlucoseChart history={history} timeRange={timeRange} onTimeRangeChange={setTimeRange} />
+            <GlucoseChart history={history} timeRange={timeRange} onTimeRangeChange={setTimeRange} ranges={ranges} />
           </div>
         </div>
       </div>
