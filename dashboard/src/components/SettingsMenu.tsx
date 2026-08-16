@@ -8,6 +8,14 @@ interface Props {
 
 const DAY_OPTIONS = Array.from({ length: 10 }, (_, i) => i + 1);
 
+const OVERLAY_OPTIONS = [
+  ['basal', 'Basal rate'],
+  ['boluses', 'Food boluses'],
+  ['corrections', 'Corrections'],  // manual and auto
+  ['suspends', 'Suspends'],
+  ['siteChanges', 'Site changes'],
+] as const;
+
 export function SettingsMenu({ settings, onUpdate }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -116,6 +124,18 @@ export function SettingsMenu({ settings, onUpdate }: Props) {
               />
               Show Live indicator
             </label>
+            <span className="text-xs font-medium" style={{ color: 'var(--text-muted)', marginTop: '6px' }}>Chart overlays</span>
+            {OVERLAY_OPTIONS.map(([key, label]) => (
+              <label key={key} className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: 'var(--text-primary)' }}>
+                <input
+                  type="checkbox"
+                  checked={settings.overlays[key]}
+                  onChange={e => onUpdate({ overlays: { ...settings.overlays, [key]: e.target.checked } })}
+                  style={{ accentColor: 'var(--accent)' }}
+                />
+                {label}
+              </label>
+            ))}
           </div>
         </div>
       )}

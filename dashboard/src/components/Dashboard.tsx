@@ -70,7 +70,8 @@ export function Dashboard({
 
         <div className="flex-1 min-w-0" style={{ padding: '8px 12px 8px 8px' }}>
           <div className="h-full rounded-xl" style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', padding: '8px 12px 8px 8px' }}>
-            <GlucoseChart history={history} timeRange={timeRange} onTimeRangeChange={setTimeRange} ranges={ranges} />
+            <GlucoseChart history={history} timeRange={timeRange} onTimeRangeChange={setTimeRange} ranges={ranges}
+              chartEvents={pumpStatus.chartEvents} basalSeries={pumpStatus.basalSeries} overlays={settings.overlays} />
           </div>
         </div>
       </div>

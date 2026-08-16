@@ -1,14 +1,23 @@
 import { useState, useCallback } from 'react';
 
+export interface OverlaySettings {
+  basal: boolean;
+  boluses: boolean;
+  corrections: boolean;  // manual and auto corrections
+  siteChanges: boolean;
+  suspends: boolean;
+}
+
 export interface Settings {
   siteDisplay: 'last' | 'countdown';
   siteIntervalDays: number;  // 1-10
   showLiveIndicator: boolean;
+  overlays: OverlaySettings;
 }
 
 // only user-chosen values are persisted; absent keys fall back to defaults
 // (pump-reported siteChangeDays when available, otherwise the constants)
-type StoredSettings = Partial<Settings>;
+type StoredSettings = Partial<Omit<Settings, 'overlays'>> & { overlays?: Partial<OverlaySettings> };
 
 const STORAGE_KEY = 'pumpdash_settings';
 
@@ -44,6 +53,14 @@ export function useSettings(pumpIntervalDays?: number) {
     siteDisplay: stored.siteDisplay === 'countdown' ? 'countdown' : 'last',
     siteIntervalDays: storedDays ?? (pumpIntervalDays != null ? clampDays(pumpIntervalDays) : 3),
     showLiveIndicator: stored.showLiveIndicator === true,
+    // all overlays default on; only an explicit false hides one
+    overlays: {
+      basal: stored.overlays?.basal !== false,
+      boluses: stored.overlays?.boluses !== false,
+      corrections: stored.overlays?.corrections !== false,
+      siteChanges: stored.overlays?.siteChanges !== false,
+      suspends: stored.overlays?.suspends !== false,
+    },
   };
 
   return { settings, update };

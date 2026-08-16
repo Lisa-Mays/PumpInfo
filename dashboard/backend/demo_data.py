@@ -153,6 +153,28 @@ class DemoGlucoseSimulator:
 def generate_demo_pump_state() -> dict:
     """fake pump status data."""
     now = datetime.now(timezone.utc)
+
+    # chart overlay markers spread over the demo window
+    suspend_at = now - timedelta(hours=6)
+    chart_events = [
+        {"t": (now - timedelta(hours=20)).isoformat(), "type": "siteChange", "units": None, "carbs": None},
+        {"t": (now - timedelta(hours=8)).isoformat(), "type": "food", "units": 3.1, "carbs": 30},
+        {"t": suspend_at.isoformat(), "type": "suspend", "units": None, "carbs": None},
+        {"t": (now - timedelta(hours=5)).isoformat(), "type": "correction", "units": 1.5, "carbs": None},
+        {"t": (now - timedelta(hours=3)).isoformat(), "type": "food", "units": 5.2, "carbs": 45},
+        {"t": (now - timedelta(minutes=90)).isoformat(), "type": "autoCorrection", "units": 0.6, "carbs": None},
+    ]
+
+    # basal wiggling 0.3-0.9 u/h at 5-min cadence, zeroed 30min after suspend
+    basal_series = []
+    for i in range(288):
+        t = now - timedelta(minutes=(287 - i) * 5)
+        if suspend_at <= t < suspend_at + timedelta(minutes=30):
+            rate = 0.0
+        else:
+            rate = round(0.6 + 0.3 * math.sin(i / 10), 2)
+        basal_series.append({"t": t.isoformat(), "rate": rate})
+
     return {
         "batteryPercent": random.randint(55, 95),
         "insulinRemaining": round(random.uniform(80, 200), 1),
@@ -174,4 +196,6 @@ def generate_demo_pump_state() -> dict:
         "highThreshold": 180,
         "lowThreshold": 70,
         "siteChangeDays": 3,
+        "chartEvents": chart_events,
+        "basalSeries": basal_series,
     }

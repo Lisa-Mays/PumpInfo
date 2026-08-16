@@ -54,6 +54,20 @@ export interface ActiveExtendedBolus {
   timestamp: Date;
 }
 
+export type ChartEventType = 'food' | 'correction' | 'autoCorrection' | 'suspend' | 'siteChange';
+
+export interface ChartEventMarker {
+  t: Date;
+  type: ChartEventType;
+  units?: number;
+  carbs?: number;
+}
+
+export interface BasalPoint {
+  t: Date;
+  rate: number;  // u/h
+}
+
 export interface PumpStatus {
   batteryPercent: number | null;
   insulinRemaining: number | null;
@@ -68,4 +82,6 @@ export interface PumpStatus {
   controlIq?: 'on' | 'off' | 'suspended';        // absent = unknown
   currentBasalRate?: number;  // commanded basal rate (u/h), 0 while suspended
   cgmSessionStart?: Date;     // newest cgm session start; absent = unknown/stopped
+  chartEvents?: ChartEventMarker[];  // last-24h bolus/suspend/site markers
+  basalSeries?: BasalPoint[];        // last-24h commanded basal rate points
 }

@@ -119,6 +119,22 @@ EVENT_MAP: dict = {
     }),
     59: ("LID_BOLEX_ACTIVATED", {"bolusId": "bolusid", "bolexSize": "bolexSize"}),
     61: ("LID_CANNULA_FILLED", {"primeSize": "PrimeSize"}),
+    # bolus wizard request msgs 1 and 3; feed the chart markers ONLY. carbs
+    # totals (dailyCarbs/lastCarbs) still come from 48 alone, so pumps that
+    # emit both never double count. the mobi never emits 48 (tandem source
+    # itself does not even request it); its carbs live in 64's carbAmount.
+    64: ("LID_BOLUS_REQ1", {
+        "carbAmount": "carbs",
+        "bg": "BG",
+        "bolusId": "bolusid",
+        "bolusType": "bolusType",
+    }),
+    66: ("LID_BOLUS_REQ3", {
+        "bolusId": "bolusid",
+        "foodBolusSize": "foodBolusSize",
+        "correctionBolusSize": "correctionBolusSize",
+        "totalBolusSize": "totalBolusSize",
+    }),
     81: ("LID_DAILY_BASAL", {
         "dailyTotalBasal": "dailyTotalBasal",
         "lastBasalRate": "lastBasalRate",
@@ -165,9 +181,8 @@ EVENT_MAP: dict = {
     # cgm session stopped
     447: ("LID_CGM_SESSION_STOPPED", {"sessionStopReason": "sessionStopReason"}),
 }
-# deliberately excluded: 63 (tubing filled) and 64 (bolus requested msg1);
-# the old pipeline never consumed them, and 64's carbAmount would double
-# count carbs already reported by event 48.
+# deliberately excluded: 63 (tubing filled) and 65 (bolus requested msg2);
+# the pipeline consumes neither.
 
 
 def normalize_pump_log_event(raw_evt: dict) -> Optional[dict]:
@@ -490,6 +505,12 @@ class TandemManager:
         cgm_start_ts = None  # newest 394 timestamp (session start)
         cgm_start_seq = -1
         cgm_stop_seq = -1  # newest 447 seqNum
+        chart_boluses = []  # (ts, delivered units, bolusid) from 20/21
+        bolus_requests: dict = {}  # bolusid -> {"carbs"} from wizard msgs 64/66
+        chart_suspends = []  # LID_PUMPING_SUSPENDED timestamps
+        chart_site_changes = []  # LID_CANNULA_FILLED timestamps
+        basal_points = []  # (ts, u/h) from 279 plus suspend/resume synthesis
+        last_basal_uh = None  # newest 279 rate in u/h, restored at resume
 
         for evt in sorted_events:
             name = evt.get("name", "")
@@ -540,6 +561,7 @@ class TandemManager:
                         "timestamp": ts,
                         "type": "standard",
                     })
+                    chart_boluses.append((ts, delivered, evt.get("bolusid")))
 
             elif name == "LID_BOLEX_ACTIVATED":
                 ext_size = round(evt.get("bolexSize", 0), 2)
@@ -576,6 +598,14 @@ class TandemManager:
                         "timestamp": ts,
                         "type": "extended",
                     })
+                    chart_boluses.append((ts, delivered, evt.get("bolusid")))
+
+            elif name in ("LID_BOLUS_REQ1", "LID_BOLUS_REQ3"):
+                bid = evt.get("bolusid")
+                if bid is not None:
+                    req = bolus_requests.setdefault(bid, {})
+                    if evt.get("carbs") is not None:
+                        req["carbs"] = evt["carbs"]
 
             elif name == "LID_CARBS_ENTERED":
                 carbs = evt.get("carbs", 0)
@@ -585,6 +615,8 @@ class TandemManager:
 
             elif name == "LID_CANNULA_FILLED":
                 state["lastSiteChange"] = ts
+                if ts:
+                    chart_site_changes.append(ts)
                 prime = evt.get("PrimeSize", 0)
                 if cartridge_fill_ts and ts and ts >= cartridge_fill_ts:
                     prime_since_fill += prime
@@ -598,12 +630,20 @@ class TandemManager:
                 # events are seqNum-sorted, so the newest commanded rate wins
                 if evt.get("commandedRate") is not None:
                     ciq_commanded_rate = evt["commandedRate"]
+                    last_basal_uh = round(ciq_commanded_rate / 1000.0, 3)
+                    if ts:
+                        basal_points.append((ts, last_basal_uh))
 
             elif name == "LID_PUMPING_SUSPENDED":
                 pumping_suspended = True
+                if ts:
+                    chart_suspends.append(ts)
+                    basal_points.append((ts, 0.0))
 
             elif name == "LID_PUMPING_RESUMED":
                 pumping_suspended = False
+                if ts and last_basal_uh is not None:
+                    basal_points.append((ts, last_basal_uh))
 
             elif name == "LID_CGM_READING":
                 # only valid (status 0), plausible readings; events are
@@ -674,6 +714,35 @@ class TandemManager:
 
         # keep the newest 24h of cgm backup readings (288 at 5-min cadence)
         state["cgmReadings"] = state["cgmReadings"][-288:]
+
+        # chart overlays, last 24h by pump-local timestamp (naive iso strings
+        # compare lexicographically). completed boluses classify via their
+        # wizard request msgs (64/66) by bolusid: carbs > 0 means food, carbs
+        # 0/absent means manual correction. control-iq auto boluses skip the
+        # request wizard entirely, so no matching 64/66 at all is best-effort
+        # classified as an auto correction.
+        cutoff = (datetime.now() - timedelta(hours=24)).isoformat()
+        chart_events = []
+        for ts, units, bid in chart_boluses:
+            req = bolus_requests.get(bid)
+            if req is None:
+                etype, carbs = "autoCorrection", None
+            elif req.get("carbs"):
+                etype, carbs = "food", round(req["carbs"])
+            else:
+                etype, carbs = "correction", None
+            chart_events.append(
+                {"t": ts, "type": etype, "units": round(units, 2), "carbs": carbs})
+        chart_events += [{"t": ts, "type": "suspend", "units": None, "carbs": None}
+                         for ts in chart_suspends]
+        chart_events += [{"t": ts, "type": "siteChange", "units": None, "carbs": None}
+                         for ts in chart_site_changes]
+        state["chartEvents"] = sorted(
+            (e for e in chart_events if e["t"] >= cutoff), key=lambda e: e["t"])
+        # basal_points are already chronological (seqNum walk); cap ~300
+        state["basalSeries"] = [
+            {"t": ts, "rate": rate} for ts, rate in basal_points if ts >= cutoff
+        ][-300:]
 
         # live commanded rate from 279 (u/h), zeroed while suspended. only
         # improves the between-upload estimate and the displayed rate; the

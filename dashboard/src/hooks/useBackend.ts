@@ -1,7 +1,7 @@
 // ws hook for backend connection. all data logic is in python.
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { GlucoseReading, PumpStatus, BolusEvent, DexcomCredentials, ConnectionStatus, GlucoseSource } from '../types/glucose';
+import type { GlucoseReading, PumpStatus, BolusEvent, DexcomCredentials, ConnectionStatus, GlucoseSource, ChartEventMarker } from '../types/glucose';
 import { parseTimestamp } from '../utils/glucose';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
@@ -49,6 +49,8 @@ function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
       timestamp: parseTimestamp(ext.timestamp as string | number),
     };
   }
+  const chartEventsRaw = raw.chartEvents as Record<string, unknown>[] | undefined;
+  const basalRaw = raw.basalSeries as Record<string, unknown>[] | undefined;
   return {
     batteryPercent: (raw.batteryPercent as number) ?? null,
     insulinRemaining: (raw.insulinRemaining as number) ?? null,
@@ -63,6 +65,17 @@ function parsePumpStatus(raw: Record<string, unknown>): PumpStatus {
     controlIq: raw.controlIq != null ? (raw.controlIq as PumpStatus['controlIq']) : undefined,
     currentBasalRate: raw.currentBasalRate != null ? (raw.currentBasalRate as number) : undefined,
     cgmSessionStart: raw.cgmSessionStart ? parseTimestamp(raw.cgmSessionStart as string | number) : undefined,
+    chartEvents: chartEventsRaw
+      ?.map(e => ({
+        t: parseTimestamp(e.t as string | number),
+        type: e.type as ChartEventMarker['type'],
+        units: e.units != null ? (e.units as number) : undefined,
+        carbs: e.carbs != null ? (e.carbs as number) : undefined,
+      }))
+      .filter(e => !isNaN(e.t.getTime())),
+    basalSeries: basalRaw
+      ?.map(p => ({ t: parseTimestamp(p.t as string | number), rate: p.rate as number }))
+      .filter(p => !isNaN(p.t.getTime())),
   };
 }
 
