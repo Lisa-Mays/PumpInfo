@@ -1,10 +1,10 @@
 # PumpDash
 
-A real-time desktop dashboard for Tandem Mobi + Dexcom G7.
+**A real-time desktop dashboard for Tandem Mobi + Dexcom G7.**
 
 My kiddo was diagnosed with Type 1 diabetes, and while we have some amazing technology to help manage it, I kept wishing for one simple thing: a screen in our house where I could see the information I care about most at a glance.
 
-What's her blood sugar? Which direction is it moving? How much insulin does she have on board? How much is left in the pump? Does it need charged? When did we last change her site?
+What's her blood sugar? Which direction is it moving? How much insulin does she have on board? How much is left in the pump? Does it need to be charged? When did we last change her site?
 
 I couldn't find exactly what I wanted, so I built it. PumpDash started as a small Python project to bring her pump and CGM data together, and it has grown into a full cross-platform desktop application. The original goal hasn't changed: a small screen somewhere in the house that I can glance at and quickly see how she's doing.
 
@@ -67,9 +67,7 @@ On first launch, a setup wizard walks you through connecting your accounts. Cred
 
 **Dexcom:** use the account of the person who wears the sensor, not a Follow or caregiver account, and make sure sharing is enabled in their Dexcom app. New readings appear within about a minute.
 
-**Tandem:** use the same login as source.tandemdiabetes.com. Pump data arrives when the pump uploads to Tandem Source, so it refreshes less often than glucose.
-
-A bit of history: this project originally decoded the pump's raw binary event stream itself.  Sometime between March and August 2026 Tandem retired those endpoints in favor of an API that returns events already decoded, which PumpDash now uses.
+**Tandem:** use the same login as Tandem Source. Pump data arrives when the pump uploads to Tandem Source, so it refreshes less often than glucose.
 
 ---
 
