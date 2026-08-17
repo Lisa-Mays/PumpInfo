@@ -33,8 +33,6 @@ PumpDash brings CGM and insulin pump information together in one dashboard:
 - 24-hour average glucose and time in range
 - Last pump data upload time
 
-When something needs attention — battery getting low, insulin running out, a sensor about to expire — it turns amber, then red, so a glance is enough.
-
 Dexcom readings update throughout the day, and PumpDash automatically checks for newly available pump data. Because pump data arrives less frequently than CGM readings, PumpDash estimates values like IOB and insulin remaining between uploads, then reconciles them when fresh data lands. These estimates exist to make the dashboard more useful between updates and should never be used for dosing or treatment decisions.
 
 It ships with six themes (Midnight, OLED, Light, Slate, Glass, Retro Terminal) and a Demo Mode with simulated data, so you can explore the app without connecting real accounts.
