@@ -16,6 +16,10 @@ PumpDash is an independent personal project. It is not affiliated with Tandem Di
 
 ![PumpDash](screenshots/pumpdash.png)
 
+Running on the 7 inch screen below my monitors:
+
+![PumpDash on a 7 inch desktop screen](screenshots/pumpdash-hardware.png)
+
 ---
 
 ## What It Does
