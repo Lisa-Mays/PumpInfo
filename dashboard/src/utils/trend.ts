@@ -97,7 +97,11 @@ export function computeTrend(
 ): ComputedTrend | null {
   if (!current) return null;
   const ts = current.timestamp.getTime();
-  if (ts === lastTs) return cached;
+  // Only short-circuit when we already have a computed trend for this reading.
+  // At startup the current reading can arrive before history has loaded; if we
+  // cached null then, keep retrying so the arrow appears as soon as history
+  // fills in instead of waiting for the next new reading.
+  if (ts === lastTs && cached !== null) return cached;
   lastTs = ts;
 
   const velocity = rawVelocity(history, current);
