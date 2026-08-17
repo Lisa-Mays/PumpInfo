@@ -326,6 +326,43 @@ async def tandem_patterns():
         return pump.pattern_summary()
     return TandemPoller.get_pattern_summary()
 
+@app.get("/tandem/cgm-debug")
+async def tandem_cgm_debug():
+    """cgm session events with every candidate decoding of cgmTimestamp.
+
+    diagnoses the sensor-grace clock discrepancy: pumpDateTime on the 394
+    event is when the pump logged/joined the session, which can lag the real
+    sensor start the pump ui displays. cgmTimestamp should hold the real
+    start; this shows its raw value so the right conversion can be picked.
+    """
+    tandem_mgr = _tandem_mgr()
+    if not tandem_mgr:
+        return {"error": "Tandem not connected"}
+    out = []
+    for evt in (tandem_mgr._last_events or []):
+        if evt.get("name") not in ("LID_CGM_SESSION_STARTED", "LID_CGM_SESSION_STOPPED"):
+            continue
+        entry = dict(evt)
+        raw = evt.get("cgmTimestamp")
+        if isinstance(raw, str) and raw.isdigit():
+            raw = int(raw)
+        if isinstance(raw, (int, float)) and raw > 0:
+            raw = int(raw)
+            # tandem 2008 epoch, naive (same semantics as pumpDateTime)
+            entry["decoded_tandem_epoch"] = (
+                datetime(1970, 1, 1) + timedelta(seconds=1199145600 + raw)
+            ).isoformat()
+            if raw > 1_000_000_000:
+                # plausible unix epoch: show local-time interpretation too
+                entry["decoded_unix_local"] = datetime.fromtimestamp(raw).isoformat()
+        out.append(entry)
+    ps = tandem_mgr._pump_state if isinstance(tandem_mgr._pump_state, dict) else {}
+    return {
+        "events": out,
+        "pump_state_cgmSessionStart": ps.get("cgmSessionStart"),
+        "server_local_now": datetime.now().isoformat(),
+    }
+
 if DEBUG_ENDPOINTS:
     @app.get("/tandem/debug")
     async def tandem_debug():

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { GlucoseReading, GlucoseRange, PumpStatus } from '../types/glucose';
 import { getGlucoseColor, getTrendColor, getTimeSinceShort } from '../utils/glucose';
 import { describeGlucose } from '../utils/summary';
@@ -22,12 +22,29 @@ const STALE_MS = 12 * 60 * 1000;
  */
 export function GlanceView({ reading, history, iob, pumpStatus, ranges, onExit }: Props) {
   useTick(15000);
+  const [hintVisible, setHintVisible] = useState(true);
+  const hintTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') onExit(); };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [onExit]);
+
+  // show the exit hint on entry and whenever the mouse moves, then fade it out
+  useEffect(() => {
+    const showHint = () => {
+      setHintVisible(true);
+      window.clearTimeout(hintTimer.current);
+      hintTimer.current = window.setTimeout(() => setHintVisible(false), 2500);
+    };
+    showHint();
+    document.addEventListener('mousemove', showHint);
+    return () => {
+      document.removeEventListener('mousemove', showHint);
+      window.clearTimeout(hintTimer.current);
+    };
+  }, []);
 
   // eslint-disable-next-line react-hooks/purity -- useTick re-renders keep staleness fresh
   const isStale = reading ? Date.now() - reading.timestamp.getTime() > STALE_MS : false;
@@ -42,7 +59,12 @@ export function GlanceView({ reading, history, iob, pumpStatus, ranges, onExit }
   if (pumpStatus.insulinRemaining !== null) pumpParts.push(`${Math.round(pumpStatus.insulinRemaining)} U`);
 
   return (
-    <div className="relative flex flex-col items-center justify-center h-full select-none" style={{ overflow: 'hidden' }}>
+    <div
+      className="relative flex flex-col items-center justify-center h-full select-none cursor-pointer"
+      style={{ overflow: 'hidden' }}
+      onClick={onExit}
+      title="Click anywhere or press Esc to exit glance mode"
+    >
       {/* state-tinted glow; transitions slowly so changes feel calm */}
       <div
         aria-hidden
@@ -58,9 +80,9 @@ export function GlanceView({ reading, history, iob, pumpStatus, ranges, onExit }
         aria-label="Exit glance mode"
         title="Exit glance mode (Esc)"
         className="absolute top-3 right-3 p-2 rounded-md cursor-pointer transition-opacity"
-        style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', opacity: 0.4, zIndex: 2 }}
+        style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', opacity: hintVisible ? 0.9 : 0.4, zIndex: 2 }}
         onMouseEnter={e => { e.currentTarget.style.opacity = '1'; }}
-        onMouseLeave={e => { e.currentTarget.style.opacity = '0.4'; }}
+        onMouseLeave={e => { e.currentTarget.style.opacity = hintVisible ? '0.9' : '0.4'; }}
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3" />
@@ -110,6 +132,21 @@ export function GlanceView({ reading, history, iob, pumpStatus, ranges, onExit }
           </span>
         )}
       </div>
+
+      {/* exit hint: shown on entry and mouse movement, fades when idle */}
+      <span
+        aria-hidden
+        className="absolute bottom-4 pointer-events-none"
+        style={{
+          color: 'var(--text-muted)',
+          fontSize: '0.85rem',
+          opacity: hintVisible ? 0.7 : 0,
+          transition: 'opacity 0.6s ease',
+          zIndex: 1,
+        }}
+      >
+        Click anywhere or press Esc to exit
+      </span>
     </div>
   );
 }

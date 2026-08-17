@@ -14,11 +14,7 @@ PumpDash is an independent personal project. It is not affiliated with Tandem Di
 
 ## Screenshots
 
-### macOS
-![PumpDash on macOS](screenshots/macos.png)
-
-### Windows
-![PumpDash on Windows](screenshots/windows.png)
+![PumpDash](screenshots/pumpdash.png)
 
 ---
 
