@@ -18,6 +18,7 @@ export interface GlucoseReading {
   trendDescription: string;
   timestamp: Date;
   isStale: boolean;        // >10 min old
+  source: GlucoseSource;   // which feed produced it; dexcom wins on collision
 }
 
 export interface GlucoseRange {

@@ -1,6 +1,6 @@
 import { ResponsiveContainer, Line, Area, XAxis, YAxis, ReferenceLine, ReferenceArea, Tooltip, ComposedChart, CartesianGrid } from 'recharts';
 import type { GlucoseReading, GlucoseRange, ChartEventMarker, BasalPoint } from '../types/glucose';
-import { getGlucoseColor, formatTimestamp, DEFAULT_RANGES } from '../utils/glucose';
+import { getGlucoseColor, formatTimestamp, mergeReadings, DEFAULT_RANGES } from '../utils/glucose';
 import { useTheme } from '../themes/ThemeContext';
 import type { OverlaySettings } from '../hooks/useSettings';
 
@@ -8,6 +8,9 @@ export type TimeRange = 3 | 6 | 12 | 24;
 
 interface Props {
   history: GlucoseReading[];
+  /** plotted as the newest point even if the series hasn't caught up yet, so
+   *  the halo dot is by definition the reading shown in the sidebar */
+  current?: GlucoseReading | null;
   timeRange: TimeRange;
   onTimeRangeChange: (range: TimeRange) => void;
   ranges?: GlucoseRange;
@@ -179,13 +182,16 @@ function LaneLabel({ text }: { text: string }) {
   );
 }
 
-export function GlucoseChart({ history, timeRange, onTimeRangeChange, ranges = DEFAULT_RANGES, chartEvents, basalSeries, overlays }: Props) {
+export function GlucoseChart({ history, current, timeRange, onTimeRangeChange, ranges = DEFAULT_RANGES, chartEvents, basalSeries, overlays }: Props) {
   const { theme } = useTheme();
 
   // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
   const now = Date.now();
   const cutoff = now - timeRange * 60 * 60 * 1000;
-  const filtered = history.filter(r => r.timestamp.getTime() >= cutoff);
+  // fold the current reading into the series (same 5-min bucketing the rest of
+  // the app uses) so the chart can never trail the big number
+  const series = current ? mergeReadings(history, [current]) : history;
+  const filtered = series.filter(r => r.timestamp.getTime() >= cutoff);
   const showBasal = !!overlays?.basal && !!basalSeries?.length;
 
   if (filtered.length === 0) {

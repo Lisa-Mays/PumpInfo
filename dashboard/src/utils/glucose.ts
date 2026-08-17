@@ -1,5 +1,45 @@
 import type { GlucoseReading, GlucoseRange, GlucoseZone } from '../types/glucose';
 
+/** CGMs sample on a 5-minute grid; bucket to it so the same physical sample
+ *  seen via Dexcom Share and via the pump's event log collapses to one point.
+ *  Exact-ms dedupe can't do this: Dexcom sends UTC-aware timestamps and the
+ *  pump sends naive pump-local ones, so they never land on the same value. */
+export const SAMPLE_BUCKET_MS = 5 * 60 * 1000;
+
+export function sampleBucket(t: Date): number {
+  return Math.round(t.getTime() / SAMPLE_BUCKET_MS);
+}
+
+/**
+ * Merge readings into a history series, one entry per 5-minute bucket.
+ * Dexcom always wins a collision — the pump's copy is a lower-fidelity relay
+ * kept only as an outage backup. Result is sorted oldest to newest.
+ */
+export function mergeReadings(
+  base: readonly GlucoseReading[],
+  incoming: readonly GlucoseReading[],
+): GlucoseReading[] {
+  const byBucket = new Map<number, GlucoseReading>();
+  for (const r of base) byBucket.set(sampleBucket(r.timestamp), r);
+  for (const r of incoming) {
+    const key = sampleBucket(r.timestamp);
+    const existing = byBucket.get(key);
+    if (!existing) {
+      byBucket.set(key, r);
+      continue;
+    }
+    // dexcom beats pump; between two of the same source, newest wins
+    const beatsExisting =
+      existing.source === 'pump' && r.source === 'dexcom'
+        ? true
+        : existing.source === 'dexcom' && r.source === 'pump'
+          ? false
+          : r.timestamp.getTime() >= existing.timestamp.getTime();
+    if (beatsExisting) byBucket.set(key, r);
+  }
+  return [...byBucket.values()].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+}
+
 // backend sends epoch ms; string timestamps are a legacy fallback
 export function parseTimestamp(ts: string | number | null | undefined): Date {
   if (ts == null) return new Date(NaN);

@@ -36,18 +36,26 @@ class DemoGlucoseSimulator:
         self._current_value = 130
         self._trend = "Flat"
         self._history: list[dict] = []
+        # newest sample; always identical to self._history[-1] so the chart's
+        # last point and the big number can never disagree
+        self._current_reading: Optional[dict] = None
         self._running = False
         self._task: Optional[asyncio.Task] = None
         self._callback: Optional[Callable] = None
 
         self._generate_history(hours=24)
 
+    @staticmethod
+    def _bucket(ts: datetime) -> datetime:
+        """floor to the 5-min sample grid a real CGM reports on."""
+        return ts.replace(minute=ts.minute - ts.minute % 5, second=0, microsecond=0)
+
     def _generate_history(self, hours: int = 24):
         """prefill history at 5-min intervals."""
-        now = datetime.now(timezone.utc)
+        now = self._bucket(datetime.now(timezone.utc))
         readings_count = hours * 12  # 12 per hour at 5-min intervals
         self._current_value = 130  # reset for clean generation
-        for i in range(readings_count, 0, -1):
+        for i in range(readings_count, -1, -1):
             ts = now - timedelta(minutes=i * 5)
             elapsed = (ts - self._start_time).total_seconds()
             value = self._calc_glucose(elapsed)
@@ -55,6 +63,7 @@ class DemoGlucoseSimulator:
 
         if self._history:
             self._current_value = self._history[-1]["value"]
+            self._current_reading = self._history[-1]
 
     def _calc_glucose(self, elapsed_seconds: float) -> int:
         """sinusoidal glucose with noise, clamped 45-350."""
@@ -103,48 +112,38 @@ class DemoGlucoseSimulator:
             self._task.cancel()
 
     async def _poll_loop(self):
-        """new reading every 60s."""
-        tick = 0
+        """wake every 60s; emit a new sample when the 5-min grid advances."""
         while self._running:
             try:
-                now = datetime.now(timezone.utc)
-                elapsed = (now - self._start_time).total_seconds()
-                new_val = self._calc_glucose(elapsed)
-                reading = self._make_reading(new_val, now)
+                bucket = self._bucket(datetime.now(timezone.utc))
+                last_ts = self._history[-1]["timestamp"] if self._history else None
 
-                # Add to history every 5th tick (~5 min)
-                tick += 1
-                if tick % 5 == 0:
+                if last_ts != bucket.isoformat():
+                    elapsed = (bucket - self._start_time).total_seconds()
+                    reading = self._make_reading(self._calc_glucose(elapsed), bucket)
                     self._history.append(reading)
-                    # Keep max 288 readings (24hrs)
+                    self._current_reading = reading
+                    # keep max 288 readings (24hrs)
                     if len(self._history) > 288:
                         self._history = self._history[-288:]
 
-                if self._callback:
-                    await self._callback({
-                        "type": "glucose_update",
-                        "data": self.get_current_state(),
-                    })
+                    if self._callback:
+                        await self._callback({
+                            "type": "glucose_update",
+                            "data": self.get_current_state(),
+                        })
             except Exception as e:
                 print(f"[Demo] Error: {e}")
 
             await asyncio.sleep(60)
 
     def get_current_state(self, hours: int = 24) -> dict:
-        """current reading + history for requested hours."""
-        now = datetime.now(timezone.utc)
-        cutoff = now - timedelta(hours=hours)
+        """current reading + history for requested hours. `current` is the last
+        entry of `history`, never a separately generated sample."""
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
         filtered = [r for r in self._history if r["timestamp"] >= cutoff.isoformat()]
         return {
-            "current": {
-                "value": self._current_value,
-                "mmolL": round(self._current_value * 0.0555, 1),
-                "trend": self._trend,
-                "trendArrow": TREND_ARROWS.get(self._trend, "→"),
-                "trendDescription": TREND_DESCRIPTIONS.get(self._trend, "Steady"),
-                "timestamp": now.isoformat(),
-                "isStale": False,
-            },
+            "current": self._current_reading,
             "history": filtered,
             "status": "connected",
         }

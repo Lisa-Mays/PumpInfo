@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { GlucoseReading, PumpStatus, BolusEvent, DexcomCredentials, ConnectionStatus, GlucoseSource, ChartEventMarker } from '../types/glucose';
-import { parseTimestamp } from '../utils/glucose';
+import { parseTimestamp, mergeReadings } from '../utils/glucose';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
 const API_URL = 'http://127.0.0.1:8765';
@@ -28,14 +28,17 @@ interface BackendState {
 
 function parseReading(raw: Record<string, unknown>): GlucoseReading | null {
   if (!raw) return null;
+  const timestamp = parseTimestamp(raw.timestamp as string | number);
+  if (isNaN(timestamp.getTime())) return null;
   return {
     value: raw.value as number,
     mmolL: raw.mmolL as number,
     trend: raw.trend as GlucoseReading['trend'],
     trendArrow: raw.trendArrow as string,
     trendDescription: raw.trendDescription as string,
-    timestamp: parseTimestamp(raw.timestamp as string | number),
+    timestamp,
     isStale: raw.isStale as boolean,
+    source: 'dexcom',
   };
 }
 
@@ -97,6 +100,7 @@ function parsePumpCgmReading(raw: Record<string, unknown>): GlucoseReading | nul
     trendDescription: trend === 'SingleUp' ? 'Rising' : trend === 'SingleDown' ? 'Falling' : 'Steady',
     timestamp,
     isStale: Date.now() - timestamp.getTime() > 600000,
+    source: 'pump',
   };
 }
 
@@ -159,17 +163,13 @@ export function useBackend() {
         .map(parsePumpCgmReading)
         .filter((r): r is GlucoseReading => r !== null);
       if (pumpReadings.length > 0) {
-        // dedupe by timestamp, existing (dexcom) readings win
-        const byTime = new Map(prev.glucoseHistory.map(r => [r.timestamp.getTime(), r]));
-        for (const r of pumpReadings) {
-          if (!byTime.has(r.timestamp.getTime())) byTime.set(r.timestamp.getTime(), r);
-        }
-        next.glucoseHistory = [...byTime.values()]
-          .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
-        const newest = pumpReadings[pumpReadings.length - 1];
-        if (!prev.currentReading || newest.timestamp.getTime() > prev.currentReading.timestamp.getTime()) {
+        // bucket to the 5-min sample grid so a pump relay of a reading dexcom
+        // already gave us replaces it instead of plotting alongside it
+        next.glucoseHistory = mergeReadings(prev.glucoseHistory, pumpReadings);
+        const newest = next.glucoseHistory[next.glucoseHistory.length - 1];
+        if (newest && (!prev.currentReading || newest.timestamp.getTime() > prev.currentReading.timestamp.getTime())) {
           next.currentReading = newest;
-          next.glucoseSource = 'pump';
+          next.glucoseSource = newest.source;
         }
       }
       return next;
@@ -241,16 +241,21 @@ export function useBackend() {
 
         if (msg.type === 'glucose_update' && msg.data) {
           const data = msg.data;
-          setState(prev => ({
-            ...prev,
-            currentReading: parseReading(data.current) ?? prev.currentReading,
-            glucoseHistory: (data.history || [])
+          setState(prev => {
+            const current = parseReading(data.current) ?? prev.currentReading;
+            const history: GlucoseReading[] = (data.history || [])
               .map((r: Record<string, unknown>) => parseReading(r))
-              .filter(Boolean)
-              .sort((a: GlucoseReading, b: GlucoseReading) => a.timestamp.getTime() - b.timestamp.getTime()),
-            glucoseSource: 'dexcom',  // real dexcom data takes back over
-            dexcomConnected: true,
-          }));
+              .filter((r: GlucoseReading | null): r is GlucoseReading => r !== null);
+            return {
+              ...prev,
+              currentReading: current,
+              // the current reading is always part of the series, so the
+              // chart's last point and the big number describe one sample
+              glucoseHistory: mergeReadings(history, current ? [current] : []),
+              glucoseSource: 'dexcom',  // real dexcom data takes back over
+              dexcomConnected: true,
+            };
+          });
         }
 
         if (msg.type === 'pump_update' && msg.data) {

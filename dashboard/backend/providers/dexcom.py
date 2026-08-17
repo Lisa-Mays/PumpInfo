@@ -4,7 +4,7 @@ import asyncio
 import logging
 from typing import Callable, Optional
 
-from dexcom_client import DexcomPoller, reading_to_dict
+from dexcom_client import DexcomPoller, merge_reading, reading_to_dict
 from .base import CGMProvider
 
 log = logging.getLogger("pumpdash")
@@ -39,7 +39,11 @@ class DexcomCGMProvider(CGMProvider):
             )
             history = [reading_to_dict(r) for r in readings if r]
             history.sort(key=lambda r: r["timestamp"] if r else "")
-            return {**self._poller.get_current_state(), "history": history}
+            state = self._poller.get_current_state()
+            # the bulk endpoint can trail the current-reading endpoint; merge so
+            # the returned series ends on the same sample the display shows
+            history, _ = merge_reading(history, state.get("current"))
+            return {**state, "history": history}
         except Exception as e:
             log.warning(f"[Dexcom] Extended history error: {e}")
             return self._poller.get_current_state()

@@ -55,14 +55,18 @@ export function Dashboard({
     ...(pumpStatus.lowThreshold ? { low: pumpStatus.lowThreshold } : {}),
   };
 
-  // reading immediately before the current one (for the sidebar delta)
-  const previousReading = history.length >= 2 &&
-    currentReading &&
-    history[history.length - 1].timestamp.getTime() === currentReading.timestamp.getTime()
-    ? history[history.length - 2]
-    : history.length >= 1 && currentReading && history[history.length - 1].timestamp.getTime() < currentReading.timestamp.getTime()
-      ? history[history.length - 1]
-      : null;
+  // reading immediately before the current one (for the sidebar delta).
+  // scan back for the newest strictly-older sample rather than assuming the
+  // tail of history lines up with the current reading — a pump-relayed point
+  // can sit at or past it, which used to silently blank the delta.
+  const previousReading = (() => {
+    if (!currentReading) return null;
+    const now = currentReading.timestamp.getTime();
+    for (let i = history.length - 1; i >= 0; i--) {
+      if (history[i].timestamp.getTime() < now) return history[i];
+    }
+    return null;
+  })();
 
   const trend = computeTrend(history, currentReading);
   const summary = describeGlucose(history, currentReading, iob);
@@ -102,7 +106,7 @@ export function Dashboard({
 
         <div className="flex-1 min-w-0" style={{ padding: '10px 12px' }}>
           <div className="h-full surface-card" style={{ padding: '10px 12px 8px 8px' }}>
-            <GlucoseChart history={history} timeRange={timeRange} onTimeRangeChange={setTimeRange} ranges={ranges}
+            <GlucoseChart history={history} current={currentReading} timeRange={timeRange} onTimeRangeChange={setTimeRange} ranges={ranges}
               chartEvents={pumpStatus.chartEvents} basalSeries={pumpStatus.basalSeries} overlays={settings.overlays} />
           </div>
         </div>
