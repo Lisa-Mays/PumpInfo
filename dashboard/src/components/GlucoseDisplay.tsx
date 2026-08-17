@@ -1,5 +1,6 @@
 import type { GlucoseReading, GlucoseRange, ConnectionStatus, GlucoseSource } from '../types/glucose';
 import { getGlucoseColor, getTrendColor, getTimeSinceWithClock } from '../utils/glucose';
+import { UNKNOWN_ARROW, UNKNOWN_DESCRIPTION, type ComputedTrend } from '../utils/trend';
 import { useTheme } from '../themes/ThemeContext';
 import { useTick } from '../hooks/useTick';
 
@@ -14,6 +15,8 @@ interface Props {
   source?: GlucoseSource;
   /** plain-language "what's happening" line (descriptive only) */
   summary?: string | null;
+  /** trend computed from our own history (utils/trend.ts); null = can't compute */
+  trend?: ComputedTrend | null;
 }
 
 /** delta vs previous reading, only when the gap looks like one CGM interval */
@@ -25,7 +28,7 @@ function getDelta(current: GlucoseReading, previous: GlucoseReading | null | und
   return d > 0 ? `+${d}` : `${d}`;
 }
 
-export function GlucoseDisplay({ reading, previousReading, status, ranges, source, summary }: Props) {
+export function GlucoseDisplay({ reading, previousReading, status, ranges, source, summary, trend }: Props) {
   const { themeId } = useTheme();
   useTick(15000); // keep "N minutes ago" fresh
 
@@ -58,7 +61,9 @@ export function GlucoseDisplay({ reading, previousReading, status, ranges, sourc
 
   const { elapsed, clock, isStale } = getTimeSinceWithClock(reading.timestamp);
   const displayColor = isStale ? STALE_COLOR : getGlucoseColor(reading.value, ranges);
-  const trendColor = isStale ? STALE_COLOR : getTrendColor(reading.trendArrow);
+  const trendArrow = trend ? trend.arrow : UNKNOWN_ARROW;
+  const trendDescription = trend ? trend.description : UNKNOWN_DESCRIPTION;
+  const trendColor = isStale ? STALE_COLOR : trend ? getTrendColor(trendArrow) : 'var(--text-muted)';
   const delta = getDelta(reading, previousReading);
   const showPrompt = themeId === 'retro';
 
@@ -89,13 +94,13 @@ export function GlucoseDisplay({ reading, previousReading, status, ranges, sourc
             fontSize: 'clamp(1.9rem, 7.5vh, 2.5rem)',
           }}
         >
-          {reading.trendArrow}
+          {trendArrow}
         </span>
       </div>
 
       <div className="flex items-center gap-2 text-[12px] mt-1">
         <span style={{ color: isStale ? STALE_COLOR : 'var(--text-muted)', opacity: isStale ? 0.75 : 1 }}>mg/dL</span>
-        <span style={{ color: isStale ? STALE_COLOR : 'var(--text-secondary)', opacity: isStale ? 0.75 : 1 }}>{reading.trendDescription}</span>
+        <span style={{ color: isStale ? STALE_COLOR : 'var(--text-secondary)', opacity: isStale ? 0.75 : 1 }}>{trendDescription}</span>
         {delta && !isStale && (
           <span className="tabular-nums font-medium" style={{ color: 'var(--text-secondary)' }} title="Change since previous reading">
             {delta}

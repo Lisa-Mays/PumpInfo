@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { GlucoseReading, GlucoseRange, PumpStatus } from '../types/glucose';
 import { getGlucoseColor, getTrendColor, getTimeSinceShort } from '../utils/glucose';
 import { describeGlucose } from '../utils/summary';
+import { computeTrend, UNKNOWN_ARROW } from '../utils/trend';
 import { useTick } from '../hooks/useTick';
 
 interface Props {
@@ -51,7 +52,8 @@ export function GlanceView({ reading, history, iob, pumpStatus, ranges, onExit }
   const stateColor = !reading ? 'var(--text-muted)'
     : isStale ? 'var(--status-warn)'
     : getGlucoseColor(reading.value, ranges);
-  const trendColor = !reading || isStale ? stateColor : getTrendColor(reading.trendArrow);
+  const trend = computeTrend(history, reading);
+  const trendColor = !reading || isStale ? stateColor : trend ? getTrendColor(trend.arrow) : 'var(--text-muted)';
   const summary = reading && !isStale ? describeGlucose(history, reading, iob) : null;
 
   const pumpParts: string[] = [];
@@ -103,7 +105,7 @@ export function GlanceView({ reading, history, iob, pumpStatus, ranges, onExit }
         </span>
         {reading && (
           <span className="leading-none" style={{ color: trendColor, fontSize: 'clamp(3rem, 18vh, 8rem)', opacity: isStale ? 0.8 : 1 }}>
-            {reading.trendArrow}
+            {trend ? trend.arrow : UNKNOWN_ARROW}
           </span>
         )}
       </div>

@@ -148,6 +148,7 @@ class TandemPoller:
             "check_interval_minutes": CHECK_INTERVAL // 60,
             "recent_upload_intervals": intervals[-20:],
             "avg_upload_interval": round(sum(intervals) / len(intervals), 1) if intervals else None,
+            "recent_detections": detections[-20:],
         }
 
 

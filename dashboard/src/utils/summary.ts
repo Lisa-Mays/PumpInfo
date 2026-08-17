@@ -1,4 +1,5 @@
 import type { GlucoseReading } from '../types/glucose';
+import { computeTrend } from './trend';
 
 /**
  * Plain-language description of what glucose has been doing recently.
@@ -6,11 +7,13 @@ import type { GlucoseReading } from '../types/glucose';
  * Deliberately DESCRIPTIVE, never prescriptive: these sentences say what is
  * happening ("Falling over the last 30 min"), never what to do about it.
  * No dosing, no treatment suggestions — that's the pump's and the parents' job.
+ *
+ * The verb comes from the SAME computed trend that drives the arrow
+ * (utils/trend.ts), so the sentence can never contradict the arrow.
  */
 
 const MIN_READINGS = 3;
 const STEADY_BAND = 20;        // window max-min within this = steady (mg/dL)
-const TREND_DELTA = 15;        // 30-min change beyond this = rising/falling
 const LOOKBACK_MS = 95 * 60 * 1000;   // scan up to ~1.5h back for steady runs
 const STALE_MS = 12 * 60 * 1000;
 
@@ -37,24 +40,30 @@ export function describeGlucose(
     .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
   if (recent.length < MIN_READINGS) return null;
 
-  // 30-minute change: compare against the reading closest to 30 min ago
-  const target = now - 30 * 60 * 1000;
-  let ref = recent[0];
-  for (const r of recent) {
-    if (Math.abs(r.timestamp.getTime() - target) < Math.abs(ref.timestamp.getTime() - target)) ref = r;
-  }
-  const refAge = now - ref.timestamp.getTime();
-  // need a reference roughly 20-45 min back for a meaningful 30-min delta
-  const delta = refAge >= 20 * 60 * 1000 && refAge <= 45 * 60 * 1000
-    ? current.value - ref.value
-    : null;
+  // the arrow's verdict is the sentence's verdict
+  const trend = computeTrend(history, current);
+  if (!trend) return null; // arrow shows "?", saying anything else would contradict it
 
-  if (delta !== null && delta >= TREND_DELTA) {
-    return `Rising over the last 30 minutes • +${delta} mg/dL`;
-  }
-  if (delta !== null && delta <= -TREND_DELTA) {
+  if (trend.level !== 0) {
+    // 30-minute change: compare against the reading closest to 30 min ago
+    const target = now - 30 * 60 * 1000;
+    let ref = recent[0];
+    for (const r of recent) {
+      if (Math.abs(r.timestamp.getTime() - target) < Math.abs(ref.timestamp.getTime() - target)) ref = r;
+    }
+    const refAge = now - ref.timestamp.getTime();
+    // reference roughly 20-45 min back gives a meaningful 30-min delta
+    const delta = refAge >= 20 * 60 * 1000 && refAge <= 45 * 60 * 1000
+      ? current.value - ref.value
+      : null;
+    const deltaText = delta !== null
+      ? ` over the last 30 minutes • ${delta > 0 ? '+' : ''}${delta} mg/dL`
+      : '';
+    if (trend.level > 0) {
+      return `${trend.description}${deltaText}`;
+    }
     const iobText = iob != null && iob >= 0.5 ? ` • ${iob} U IOB` : '';
-    return `Falling over the last 30 minutes • ${delta} mg/dL${iobText}`;
+    return `${trend.description}${deltaText}${iobText}`;
   }
 
   // steady: longest recent stretch where readings stay inside a narrow band

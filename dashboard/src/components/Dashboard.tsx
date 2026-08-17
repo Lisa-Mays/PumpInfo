@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import type { GlucoseReading, PumpStatus, BolusEvent, ConnectionStatus, GlucoseSource } from '../types/glucose';
 import { DEFAULT_RANGES } from '../utils/glucose';
 import { describeGlucose } from '../utils/summary';
+import { computeTrend } from '../utils/trend';
 import { GlucoseDisplay } from './GlucoseDisplay';
 import { GlucoseChart, type TimeRange } from './GlucoseChart';
 import { GlanceView } from './GlanceView';
@@ -63,6 +64,7 @@ export function Dashboard({
       ? history[history.length - 1]
       : null;
 
+  const trend = computeTrend(history, currentReading);
   const summary = describeGlucose(history, currentReading, iob);
 
   if (settings.glanceMode) {
@@ -95,7 +97,7 @@ export function Dashboard({
           className="flex-shrink-0 flex items-center justify-center px-2"
           style={{ width: 'clamp(176px, 19vw, 224px)', borderRight: '1px solid var(--border)', background: 'var(--bg-sidebar)' }}
         >
-          <GlucoseDisplay reading={currentReading} previousReading={previousReading} status={status} ranges={ranges} source={glucoseSource} summary={summary} />
+          <GlucoseDisplay reading={currentReading} previousReading={previousReading} status={status} ranges={ranges} source={glucoseSource} summary={summary} trend={trend} />
         </div>
 
         <div className="flex-1 min-w-0" style={{ padding: '10px 12px' }}>
