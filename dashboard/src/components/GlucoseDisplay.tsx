@@ -32,7 +32,8 @@ export function GlucoseDisplay({ reading, previousReading, status, ranges, sourc
   const { themeId } = useTheme();
   useTick(15000); // keep "N minutes ago" fresh
 
-  if (status === 'disconnected') {
+  const offline = status === 'disconnected' || status === 'error';
+  if (offline && !reading) {
     return (
       <div className="flex flex-col items-center justify-center">
         <span className="text-5xl" style={{ color: 'var(--text-muted)' }}>---</span>
@@ -59,7 +60,11 @@ export function GlucoseDisplay({ reading, previousReading, status, ranges, sourc
     );
   }
 
-  const { elapsed, clock, isStale } = getTimeSinceWithClock(reading.timestamp);
+  // with the link down the last reading stays on screen, marked as not live,
+  // rather than flipping to "---" and back on every reconnect attempt
+  const { elapsed, clock, isStale: readingStale } = getTimeSinceWithClock(reading.timestamp);
+  const notLive = status !== 'connected';
+  const isStale = readingStale || notLive;
   const displayColor = isStale ? STALE_COLOR : getGlucoseColor(reading.value, ranges);
   const trendArrow = trend ? trend.arrow : UNKNOWN_ARROW;
   const trendDescription = trend ? trend.description : UNKNOWN_DESCRIPTION;
@@ -109,7 +114,7 @@ export function GlucoseDisplay({ reading, previousReading, status, ranges, sourc
       </div>
 
       <span className="text-[11px] mt-0.5 glow-text" style={{ color: isStale ? STALE_COLOR : 'var(--text-muted)' }} title={clock}>
-        {isStale ? `${elapsed} · stale` : elapsed}
+        {notLive ? `${elapsed} · not connected` : isStale ? `${elapsed} · stale` : elapsed}
       </span>
       {summary && !isStale && (
         <span className="text-[11px] mt-2 text-center px-3 leading-snug" style={{ color: 'var(--text-secondary)' }}>

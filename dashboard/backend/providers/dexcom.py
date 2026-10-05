@@ -11,8 +11,6 @@ log = logging.getLogger("pumpdash")
 
 
 class DexcomCGMProvider(CGMProvider):
-    id = "dexcom"
-
     def __init__(self, username: str, password: str, region: str = "us"):
         self._poller = DexcomPoller(username, password, region)
 
@@ -29,16 +27,18 @@ class DexcomCGMProvider(CGMProvider):
     def get_current_state(self) -> dict:
         return self._poller.get_current_state()
 
+    @property
+    def auth_rejected(self) -> bool:
+        return self._poller.auth_rejected
+
     async def get_history_state(self, hours: int) -> dict:
         minutes = hours * 60
         max_count = hours * 12
-        loop = asyncio.get_running_loop()
         try:
-            readings = await loop.run_in_executor(
-                None, self._poller.dexcom.get_glucose_readings, minutes, max_count
+            readings = await asyncio.to_thread(
+                self._poller.dexcom.get_glucose_readings, minutes, max_count
             )
-            history = [reading_to_dict(r) for r in readings if r]
-            history.sort(key=lambda r: r["timestamp"] if r else "")
+            history = sorted((d for d in map(reading_to_dict, readings) if d), key=lambda r: r["timestamp"])
             state = self._poller.get_current_state()
             # the bulk endpoint can trail the current-reading endpoint; merge so
             # the returned series ends on the same sample the display shows

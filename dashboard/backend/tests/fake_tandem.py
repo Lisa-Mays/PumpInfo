@@ -1,0 +1,156 @@
+"""in-memory stand-in for tdcservices (login) and source.tandemdiabetes.com
+(bff api), behaving the way the live service does: pump-logs rejects an
+eventIds parameter and filters its date bounds on naive pump-local time."""
+
+import json
+import time
+import urllib.parse
+from datetime import datetime, timedelta
+
+import jwt
+import requests
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
+
+import tandem_client as tc
+
+_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_PUB = json.loads(RSAAlgorithm.to_jwk(_KEY.public_key()))
+_PUB.update({"kid": "K1", "use": "sig", "alg": "RS256"})
+
+
+class Resp:
+    def __init__(self, status=200, body=None, url=None):
+        self.status_code = status
+        self._body = body
+        self.url = url
+        self.text = json.dumps(body) if body is not None else ""
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("no json")
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            err = requests.HTTPError(str(self.status_code))
+            err.response = self
+            raise err
+
+
+class FakeTandem:
+    def __init__(self, token_ttl=1800):
+        self.token_ttl = token_ttl
+        self.counts: dict = {}
+        self.ranges: list = []  # (start, end) of each pump-logs request
+        self.events: list = []
+        self.seq = 1000
+        self.device = "dev-1"
+        self.valid_access: set = set()
+        self.session_valid = False
+        # pump clock minus utc; estimatedDateTime is the event's real utc time
+        self.clock_offset = timedelta(0)
+
+    def hit(self, key):
+        self.counts[key] = self.counts.get(key, 0) + 1
+
+    # event stream
+    def add_stream(self, start: datetime, end: datetime, step_min: int = 5):
+        t = start
+        while t < end:
+            for code, props in (
+                (81, {"iob": 1.0, "dailyTotalBasal": 4.0, "lastBasalRate": 0.7, "liPoMV": 4000}),
+                (279, {"commandedRate": 700, "commandedRateSource": 1}),
+                (399, {"currentGlucoseDisplayValue": 140, "rate": 0, "glucoseValueStatus": 0}),
+                (219, {"currentScannerState": 1}),
+            ):
+                self.add(code, t, **props)
+            t += timedelta(minutes=step_min)
+
+    def add(self, code: int, t: datetime, **props):
+        """t is pump-local time"""
+        self.seq += 1
+        ts = t.strftime("%Y-%m-%dT%H:%M:%S")
+        utc = (t - self.clock_offset).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.events.append({
+            "eventCode": code, "pumpDateTime": ts, "estimatedDateTime": utc,
+            "sequenceNumber": self.seq, "sequenceGroup": 1,
+            "deviceAssignmentId": self.device, "eventProperties": props,
+        })
+
+    def renumber(self, since: int = 0):
+        """pump sequence numbers follow pump time; renumber a batch in time order"""
+        batch = sorted(self.events[since:], key=lambda e: (e["pumpDateTime"], e["sequenceNumber"]))
+        base = self.events[since - 1]["sequenceNumber"] if since else 1000
+        for i, e in enumerate(batch, 1):
+            e["sequenceNumber"] = base + i
+        self.events[since:] = batch
+        self.seq = base + len(batch)
+
+    # tokens
+    def _access(self):
+        tok = jwt.encode({"exp": int(time.time()) + self.token_ttl, "n": time.time()}, "k" * 32, algorithm="HS256")
+        self.valid_access.add(tok)
+        return tok
+
+    @staticmethod
+    def _id_token():
+        now = int(time.time())
+        return jwt.encode({"aud": tc.CID, "iat": now, "exp": now + 3600, "pumperId": "P1"},
+                          _KEY, algorithm="RS256", headers={"kid": "K1"})
+
+    # http
+    def post(self, url, json=None, data=None, headers=None, timeout=None):
+        if url == tc.LOGIN:
+            self.hit("login")
+            if json["password"] != "pw":
+                return Resp(401, {"error": "bad"})
+            self.session_valid = True
+            return Resp(200, {"ok": True})
+        if url == tc.TOKEN:
+            self.hit("token")
+            return Resp(200, {"access_token": self._access(), "id_token": self._id_token()})
+        raise AssertionError("unexpected POST " + url)
+
+    def get(self, url, headers=None, timeout=None, allow_redirects=True):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        if url.startswith(tc.AUTH):
+            self.hit("authorize")
+            if not self.session_valid:
+                return Resp(200, url="https://tdcservices.tandemdiabetes.com/accounts/login")
+            return Resp(200, url=tc.REDIR + "?code=C1")
+        if url == tc.JWKS:
+            self.hit("jwks")
+            return Resp(200, {"keys": [_PUB]})
+        bearer = (headers or {}).get("Authorization", "")[7:]
+        if "/bff/" in url and bearer not in self.valid_access:
+            self.hit("api_401")
+            return Resp(401, {"status": 401})
+        if "/bff/pumper/" in url:
+            self.hit("pumper")
+            last = max((e["pumpDateTime"] for e in self.events), default="2026-10-03T00:00:00")
+            return Resp(200, {"highGlucoseThreshold": 180, "lowGlucoseThreshold": 70, "pumps": [
+                {"assignmentId": self.device, "lastUploadDate": last + "Z", "maxDateOfEvents": last,
+                 "settings": {"details": {"reminders": {"siteChangeDays": 3}}}}]})
+        if "/bff/pump-logs/" in url:
+            self.hit("pump_logs")
+            if "eventIds" in q:
+                return Resp(400, {"success": False, "error": {"name": "ZodError"}})
+            start, end = q["startDate"][0].rstrip("Z"), q["endDate"][0].rstrip("Z")
+            self.ranges.append((start, end))
+            return Resp(200, {"events": [e for e in self.events if start <= e["pumpDateTime"] <= end],
+                              "clockChanges": []})
+        raise AssertionError("unexpected GET " + url)
+
+    def close(self):
+        pass
+
+
+def manager(fake: FakeTandem, password: str = "pw") -> tc.TandemManager:
+    m = tc.TandemManager("e@x", password)
+    m.sess = fake
+    return m
+
+
+def expire_token(m: tc.TandemManager):
+    m.access_token = jwt.encode({"exp": int(time.time()) - 10}, "k" * 32, algorithm="HS256")

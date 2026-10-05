@@ -4,23 +4,13 @@ up to 24h of history.
 """
 
 import asyncio
+import logging
 import random
 import math
 from datetime import datetime, timezone, timedelta
 from typing import Callable, Optional
 
-TREND_ARROWS = {
-    "DoubleUp": "⇈", "SingleUp": "↑", "FortyFiveUp": "↗",
-    "Flat": "→", "FortyFiveDown": "↘", "SingleDown": "↓",
-    "DoubleDown": "⇊",
-}
-
-TREND_DESCRIPTIONS = {
-    "DoubleUp": "Rising quickly", "SingleUp": "Rising",
-    "FortyFiveUp": "Rising slightly", "Flat": "Steady",
-    "FortyFiveDown": "Falling slightly", "SingleDown": "Falling",
-    "DoubleDown": "Falling quickly",
-}
+log = logging.getLogger("pumpdash")
 
 
 class DemoGlucoseSimulator:
@@ -33,8 +23,6 @@ class DemoGlucoseSimulator:
         self._period = 7200       # ~2hr cycle
         self._noise = 8.0
         self._start_time = datetime.now(timezone.utc) - timedelta(hours=24)
-        self._current_value = 130
-        self._trend = "Flat"
         self._history: list[dict] = []
         # newest sample; always identical to self._history[-1] so the chart's
         # last point and the big number can never disagree
@@ -53,16 +41,13 @@ class DemoGlucoseSimulator:
     def _generate_history(self, hours: int = 24):
         """prefill history at 5-min intervals."""
         now = self._bucket(datetime.now(timezone.utc))
-        readings_count = hours * 12  # 12 per hour at 5-min intervals
-        self._current_value = 130  # reset for clean generation
-        for i in range(readings_count, -1, -1):
+        for i in range(hours * 12, -1, -1):
             ts = now - timedelta(minutes=i * 5)
             elapsed = (ts - self._start_time).total_seconds()
             value = self._calc_glucose(elapsed)
             self._history.append(self._make_reading(value, ts))
 
         if self._history:
-            self._current_value = self._history[-1]["value"]
             self._current_reading = self._history[-1]
 
     def _calc_glucose(self, elapsed_seconds: float) -> int:
@@ -77,29 +62,9 @@ class DemoGlucoseSimulator:
         value = self._base + self._amplitude * (primary + secondary + tertiary) + random.gauss(0, self._noise)
         return max(45, min(350, round(value)))
 
-    def _calc_trend(self, new_val: int, old_val: int) -> str:
-        diff = new_val - old_val
-        if diff > 15: return "DoubleUp"
-        if diff > 8: return "SingleUp"
-        if diff > 3: return "FortyFiveUp"
-        if diff < -15: return "DoubleDown"
-        if diff < -8: return "SingleDown"
-        if diff < -3: return "FortyFiveDown"
-        return "Flat"
-
-    def _make_reading(self, value: int, ts: datetime) -> dict:
-        trend = self._calc_trend(value, self._current_value) if self._current_value else "Flat"
-        self._current_value = value
-        self._trend = trend
-        return {
-            "value": value,
-            "mmolL": round(value * 0.0555, 1),
-            "trend": trend,
-            "trendArrow": TREND_ARROWS.get(trend, "→"),
-            "trendDescription": TREND_DESCRIPTIONS.get(trend, "Steady"),
-            "timestamp": ts.isoformat(),
-            "isStale": False,
-        }
+    @staticmethod
+    def _make_reading(value: int, ts: datetime) -> dict:
+        return {"value": value, "timestamp": ts.isoformat()}
 
     def start(self, callback: Optional[Callable] = None):
         self._callback = callback
@@ -133,7 +98,7 @@ class DemoGlucoseSimulator:
                             "data": self.get_current_state(),
                         })
             except Exception as e:
-                print(f"[Demo] Error: {e}")
+                log.warning(f"[Demo] Error: {e}")
 
             await asyncio.sleep(60)
 

@@ -1,50 +1,59 @@
-import type { GlucoseReading, GlucoseRange, GlucoseZone } from '../types/glucose';
+import type { GlucoseReading, GlucoseRange, GlucoseZone, PumpStatus } from '../types/glucose';
+import { HISTORY_KEEP_MS, PUMP_DATA_STALE_MS, STALE_READING_MS } from '../config';
 
-/** CGMs sample on a 5-minute grid; bucket to it so the same physical sample
- *  seen via Dexcom Share and via the pump's event log collapses to one point.
- *  Exact-ms dedupe can't do this: Dexcom sends UTC-aware timestamps and the
- *  pump sends naive pump-local ones, so they never land on the same value. */
-export const SAMPLE_BUCKET_MS = 5 * 60 * 1000;
+/** Dexcom Share and the pump relay the same physical CGM sample with slightly
+ *  different timestamps, so a pump reading this close to a Dexcom one is the
+ *  same sample. */
+export const SAME_SAMPLE_MS = 150 * 1000;
 
-export function sampleBucket(t: Date): number {
-  return Math.round(t.getTime() / SAMPLE_BUCKET_MS);
+function hasNear(sortedTimes: number[], t: number): boolean {
+  let lo = 0;
+  let hi = sortedTimes.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const d = sortedTimes[mid] - t;
+    if (Math.abs(d) <= SAME_SAMPLE_MS) return true;
+    if (d < 0) lo = mid + 1; else hi = mid - 1;
+  }
+  return false;
 }
 
 /**
- * Merge readings into a history series, one entry per 5-minute bucket.
- * Dexcom always wins a collision — the pump's copy is a lower-fidelity relay
- * kept only as an outage backup. Result is sorted oldest to newest.
+ * Merge readings into one history series, sorted oldest to newest.
+ * Within a source, a reading at the exact same instant is the same sample and
+ * the incoming copy wins. Across sources Dexcom wins: a pump reading within
+ * SAME_SAMPLE_MS of a Dexcom reading is dropped (the pump's copy is a backup
+ * for outages). Distinct readings are never merged, however close.
  */
 export function mergeReadings(
   base: readonly GlucoseReading[],
   incoming: readonly GlucoseReading[],
 ): GlucoseReading[] {
-  const byBucket = new Map<number, GlucoseReading>();
-  for (const r of base) byBucket.set(sampleBucket(r.timestamp), r);
-  for (const r of incoming) {
-    const key = sampleBucket(r.timestamp);
-    const existing = byBucket.get(key);
-    if (!existing) {
-      byBucket.set(key, r);
-      continue;
-    }
-    // dexcom beats pump; between two of the same source, newest wins
-    const beatsExisting =
-      existing.source === 'pump' && r.source === 'dexcom'
-        ? true
-        : existing.source === 'dexcom' && r.source === 'pump'
-          ? false
-          : r.timestamp.getTime() >= existing.timestamp.getTime();
-    if (beatsExisting) byBucket.set(key, r);
-  }
-  return [...byBucket.values()].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+  const byInstant = new Map<string, GlucoseReading>();
+  for (const r of base) byInstant.set(`${r.source}:${r.timestamp.getTime()}`, r);
+  for (const r of incoming) byInstant.set(`${r.source}:${r.timestamp.getTime()}`, r);
+  const all = [...byInstant.values()].sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+  const dexcomTimes = all.filter(r => r.source === 'dexcom').map(r => r.timestamp.getTime());
+  return all.filter(r => r.source === 'dexcom' || !hasNear(dexcomTimes, r.timestamp.getTime()));
 }
 
-// backend sends epoch ms; string timestamps are a legacy fallback
+/** drop readings older than the stats window plus a margin */
+export function trimHistory(readings: GlucoseReading[], now = Date.now()): GlucoseReading[] {
+  const cutoff = now - HISTORY_KEEP_MS;
+  return readings[0] && readings[0].timestamp.getTime() < cutoff
+    ? readings.filter(r => r.timestamp.getTime() >= cutoff)
+    : readings;
+}
+
+/**
+ * Backend timestamps are ISO strings in three forms: UTC with Z or +00:00
+ * (Dexcom), another explicit offset, or naive pump-local time (Tandem), which
+ * is read as local time on this PC. Parsed by hand so all three behave the
+ * same in every webview.
+ */
 export function parseTimestamp(ts: string | number | null | undefined): Date {
   if (ts == null) return new Date(NaN);
   if (typeof ts === 'number') return new Date(ts);
-  // manual parse with Date.UTC to avoid platform quirks
   const m = ts.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/);
   if (!m) return new Date(ts);
   const [, y, mo, d, h, mi, s] = m.map(Number);
@@ -60,6 +69,15 @@ export function parseTimestamp(ts: string | number | null | undefined): Date {
   return new Date(y, mo - 1, d, h, mi, s);
 }
 
+/** a reading dated ahead of this PC's clock (pump clock skew) counts as just taken */
+function readingAgeMs(reading: GlucoseReading, now = Date.now()): number {
+  return Math.max(0, now - reading.timestamp.getTime());
+}
+
+export function isReadingStale(reading: GlucoseReading, now = Date.now()): boolean {
+  return readingAgeMs(reading, now) > STALE_READING_MS;
+}
+
 export const DEFAULT_RANGES: GlucoseRange = {
   urgentLow: 55,
   low: 70,
@@ -67,28 +85,27 @@ export const DEFAULT_RANGES: GlucoseRange = {
   urgentHigh: 250,
 };
 
+/** low <= value <= high is in range, the same rule time-in-range counts by.
+ *  outside it, the urgent limits themselves are urgent */
 export function getGlucoseZone(value: number, ranges = DEFAULT_RANGES): GlucoseZone {
+  if (value >= ranges.low && value <= ranges.high) return 'inRange';
   if (value <= ranges.urgentLow) return 'urgentLow';
-  if (value <= ranges.low) return 'low';
+  if (value < ranges.low) return 'low';
   if (value >= ranges.urgentHigh) return 'urgentHigh';
-  if (value >= ranges.high) return 'high';
-  return 'inRange';
+  return 'high';
 }
 
-/**
- * Semantic, theme-aware zone colors. Highs are warm amber/orange, lows are
- * red (Dexcom convention) so color alone distinguishes direction out of range.
- */
+/** highs warm amber/orange, lows red (the Dexcom convention), from the theme */
+const ZONE_COLORS: Record<GlucoseZone, string> = {
+  urgentHigh: 'var(--glucose-urgent-high)',
+  high: 'var(--glucose-high)',
+  inRange: 'var(--glucose-in-range)',
+  low: 'var(--glucose-low)',
+  urgentLow: 'var(--glucose-urgent-low)',
+};
+
 export function getGlucoseColor(value: number, ranges = DEFAULT_RANGES): string {
-  const zone = getGlucoseZone(value, ranges);
-  const colors: Record<GlucoseZone, string> = {
-    urgentHigh: 'var(--glucose-urgent-high)',
-    high: 'var(--glucose-high)',
-    inRange: 'var(--glucose-in-range)',
-    low: 'var(--glucose-low)',
-    urgentLow: 'var(--glucose-urgent-low)',
-  };
-  return colors[zone];
+  return ZONE_COLORS[getGlucoseZone(value, ranges)];
 }
 
 export function getTrendColor(arrow: string): string {
@@ -118,9 +135,9 @@ export function getInsulinLevel(units: number): StatusLevel {
   return 'ok';
 }
 
-/** pump uploads roughly hourly; flag when uploads have clearly stopped */
-export function getUploadLevel(lastUpload: Date): StatusLevel {
-  const hrs = (Date.now() - lastUpload.getTime()) / 3600000;
+/** pump uploads roughly hourly; flag when its data shows uploads have clearly stopped */
+export function getUploadLevel(dataTime: Date): StatusLevel {
+  const hrs = (Date.now() - dataTime.getTime()) / 3600000;
   if (hrs > 6) return 'danger';
   if (hrs > 3) return 'warn';
   return 'ok';
@@ -140,27 +157,12 @@ export function formatTimestampFull(date: Date): string {
   return `${m}/${d} ${h12}:${min} ${ampm}`;
 }
 
-/** Returns "Just now" / "1 minute ago" / "2 minutes ago" etc. */
-export function getTimeSince(date: Date): string {
-  const diff = Date.now() - date.getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'Just now';
-  if (mins === 1) return '1 minute ago';
-  if (mins < 60) return `${mins} minutes ago`;
-  const hrs = Math.floor(mins / 60);
-  const remainMins = mins % 60;
-  if (hrs < 24) {
-    return remainMins > 0 ? `${hrs}h ${remainMins}m ago` : `${hrs}h ago`;
-  }
-  return `${Math.floor(hrs / 24)}d ago`;
-}
-
 /** Formats as "Just now · 11:42 PM" or "3 minutes ago · 11:39 PM" */
 export function getTimeSinceWithClock(date: Date): { elapsed: string; clock: string; isStale: boolean } {
-  const diff = Date.now() - date.getTime();
+  const diff = Math.max(0, Date.now() - date.getTime());
   const mins = Math.floor(diff / 60000);
   const clock = formatTimestamp(date);
-  const isStale = diff > 10 * 60 * 1000; // >10 min
+  const isStale = diff > STALE_READING_MS;
 
   let elapsed: string;
   if (mins < 1) elapsed = 'Just now';
@@ -177,7 +179,7 @@ export function getTimeSinceWithClock(date: Date): { elapsed: string; clock: str
 
 /** compact relative time for status rows: "26m ago", "3h ago", "2d ago" */
 export function getTimeSinceShort(date: Date): string {
-  const mins = Math.floor((Date.now() - date.getTime()) / 60000);
+  const mins = Math.floor(Math.max(0, Date.now() - date.getTime()) / 60000);
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins}m ago`;
   const hrs = Math.floor(mins / 60);
@@ -187,14 +189,28 @@ export function getTimeSinceShort(date: Date): string {
   return days < 3 && remH > 0 ? `${days}d ${remH}h ago` : `${days}d ago`;
 }
 
+/** fewer readings than this (3 hours at 5-minute sampling) can't stand for a 24h figure */
+export const MIN_STATS_READINGS = 36;
+
 export function calculateAverageBG(readings: GlucoseReading[]): number | null {
-  if (readings.length === 0) return null;
+  if (readings.length < MIN_STATS_READINGS) return null;
   const sum = readings.reduce((acc, r) => acc + r.value, 0);
   return Math.round(sum / readings.length);
 }
 
 export function calculateTimeInRange(readings: GlucoseReading[], ranges = DEFAULT_RANGES): number | null {
-  if (readings.length === 0) return null;
+  if (readings.length < MIN_STATS_READINGS) return null;
   const inRange = readings.filter(r => r.value >= ranges.low && r.value <= ranges.high);
   return Math.round((inRange.length / readings.length) * 100);
+}
+
+/** when the pump's numbers are from: its last reported snapshot, else its last upload */
+export function pumpDataTime(pump: PumpStatus): Date | null {
+  return pump.dataTime ?? pump.lastUploadTime;
+}
+
+/** pump values are shown as last known (dimmed) when old or when the live link is down */
+export function isPumpDataStale(pump: PumpStatus, connected: boolean, now = Date.now()): boolean {
+  const t = pumpDataTime(pump);
+  return !connected || (t !== null && now - t.getTime() > PUMP_DATA_STALE_MS);
 }

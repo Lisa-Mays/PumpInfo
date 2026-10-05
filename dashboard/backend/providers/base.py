@@ -1,11 +1,5 @@
-"""
-provider contracts. pumpdash itself doesn't mean "mobi + g7" — it means
-"a cgm provider and a pump provider." anything implementing these two
-interfaces can drive the dashboard.
-
-implementations today: dexcom share (cgm), tandem source (pump), demo (both).
-a future official api would be one new file, not a rewrite.
-"""
+"""the two data-source contracts the server talks to. implemented by dexcom
+share (cgm), tandem source (pump) and the demo simulator (both)."""
 
 from abc import ABC, abstractmethod
 from typing import Callable, Optional, Protocol
@@ -28,9 +22,6 @@ class CGMProvider(ABC):
     {"current": <reading|None>, "history": [<reading>...], "status": str}
     """
 
-    #: short machine name, e.g. "dexcom", "demo"
-    id: str = "cgm"
-
     @abstractmethod
     async def connect(self) -> None:
         """verify credentials / prime the connection. raises ConnectionError."""
@@ -52,17 +43,20 @@ class CGMProvider(ABC):
         """state with extended history for the requested window.
         may hit the network; must fall back to cached state on failure."""
 
+    @property
+    def auth_rejected(self) -> bool:
+        """the service refused the saved password and polling stopped."""
+        return False
+
 
 class PumpProvider(ABC):
     """insulin pump data source.
 
-    raw state dicts are whatever the pump reports; estimate() upgrades a raw
-    state to a display-ready one (interpolated iob/insulin between uploads).
-    the server only estimates for live snapshots, never for sync responses.
+    raw state dicts are what the pump last reported; estimate() turns a raw
+    state into a display-ready one (iob and insulin projected between
+    uploads). the server estimates every pump payload it sends, always from
+    the raw state.
     """
-
-    #: short machine name, e.g. "tandem", "demo"
-    id: str = "pump"
 
     @abstractmethod
     async def connect(self) -> Optional[dict]:
@@ -70,26 +64,16 @@ class PumpProvider(ABC):
         raises ConnectionError on bad creds."""
 
     @abstractmethod
-    async def fetch_metadata(self) -> Optional[dict]:
-        """device metadata (thresholds, last upload, etc.)."""
-
-    @abstractmethod
     async def get_latest_state(self) -> Optional[dict]:
         """freshest raw pump state; may fetch if nothing is cached."""
 
     @abstractmethod
     def cached_state(self) -> Optional[dict]:
-        """raw cached state only — never a network call. None disables the
-        glucose-update piggyback (the demo provider uses that)."""
+        """raw cached state only, never a network call."""
 
     @abstractmethod
     def estimate(self, state: dict) -> dict:
         """raw state -> display state (estimated values between uploads)."""
-
-    @abstractmethod
-    async def sync(self, days: int) -> tuple[int, dict]:
-        """full event refetch. returns (event_count, raw_state).
-        raises RuntimeError when the fetch fails."""
 
     @abstractmethod
     def create_poller(self, broadcast_fn: Callable) -> Poller:
@@ -98,6 +82,11 @@ class PumpProvider(ABC):
     @abstractmethod
     def pattern_summary(self) -> dict:
         """upload-cadence stats for this provider."""
+
+    @property
+    def auth_rejected(self) -> bool:
+        """the service refused the saved password and polling stopped."""
+        return False
 
     def close(self) -> None:
         """release sessions/resources. optional."""

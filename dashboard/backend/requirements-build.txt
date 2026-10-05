@@ -1,0 +1,4 @@
+# everything the frozen sidecar is built from. requirements.lock is compiled
+# from this file; see the README for the command.
+-r requirements.txt
+pyinstaller==6.22.3

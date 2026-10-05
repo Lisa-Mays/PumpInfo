@@ -1,0 +1,8 @@
+# keeps the actions in build.yml current, tag- and commit-pinned alike; opens
+# a pull request per update, nothing merges on its own
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

@@ -1,7 +1,9 @@
 import { ResponsiveContainer, Line, Area, XAxis, YAxis, ReferenceLine, ReferenceArea, Tooltip, ComposedChart, CartesianGrid } from 'recharts';
 import type { GlucoseReading, GlucoseRange, ChartEventMarker, BasalPoint } from '../types/glucose';
 import { getGlucoseColor, formatTimestamp, mergeReadings, DEFAULT_RANGES } from '../utils/glucose';
+import { basalRows, eventSlots, glucoseRows, type EventSlot } from '../utils/chartData';
 import { useTheme } from '../themes/ThemeContext';
+import { useTick } from '../hooks/useTick';
 import type { OverlaySettings } from '../hooks/useSettings';
 
 export type TimeRange = 3 | 6 | 12 | 24;
@@ -16,21 +18,28 @@ interface Props {
   ranges?: GlucoseRange;
   chartEvents?: ChartEventMarker[];
   basalSeries?: BasalPoint[];
+  /** the pump's last report; basal is only known up to here */
+  pumpDataTime?: Date | null;
   overlays?: OverlaySettings;
 }
 
 interface ChartPoint {
+  time: number;          // epoch ms; numeric x-axis
+  value: number | null;  // null breaks the line across a data gap
   timeLabel: string;
-  time: number;       // epoch ms; numeric x-axis
-  value: number;
   color: string;
-  basalRate?: number; // most recent basal rate at-or-before this point
-  laneY?: number;     // constant, centers event glyphs in the event lane
-  markers?: ChartEventMarker[];
+  basalRate?: number;    // rate in effect at this reading, for the tooltip
+}
+
+interface EventRow extends EventSlot {
+  laneY: number;  // constant, centers the glyphs in the event lane
 }
 
 const TIME_RANGES: TimeRange[] = [3, 6, 12, 24];
 const HOUR_MS = 60 * 60 * 1000;
+// events closer than this share of the visible range (about one glyph width)
+// share a slot in the event lane
+const EVENT_SLOT_FRACTION = 1 / 80;
 
 // every lane shares these so their plot areas align vertically
 const AXIS_WIDTH = 36;
@@ -87,7 +96,7 @@ function CustomDot(props: { cx?: number; cy?: number; payload?: ChartPoint; dotS
   return <circle cx={cx} cy={cy} r={r} fill={payload.color} stroke="none" />;
 }
 
-// original simple glyphs, ~12px, single accent-driven colors via css vars
+// ~12px glyphs, colored through the theme's css vars
 const DROP = 'M6 0.5C6 0.5 1.8 5.6 1.8 8.2A4.2 4.2 0 0 0 10.2 8.2C10.2 5.6 6 0.5 6 0.5Z';
 
 function markerTitle(m: ChartEventMarker): string {
@@ -131,14 +140,14 @@ function markerGlyph(m: ChartEventMarker) {
   }
 }
 
-function MarkerDot(props: { cx?: number; cy?: number; payload?: ChartPoint }) {
+function MarkerDot(props: { cx?: number; cy?: number; payload?: EventRow }) {
   const { cx, cy, payload } = props;
   const markers = payload?.markers;
   if (cx == null || cy == null || !markers?.length) return null;
   return (
     <g>
       {markers.map((m, i) => (
-        // multiple markers on one bucket fan out horizontally
+        // events sharing a slot fan out horizontally
         <g key={i} transform={`translate(${cx + (i - (markers.length - 1) / 2) * 11 - 6}, ${cy - 6})`}>
           <title>{markerTitle(m)}</title>
           {markerGlyph(m)}
@@ -149,8 +158,8 @@ function MarkerDot(props: { cx?: number; cy?: number; payload?: ChartPoint }) {
 }
 
 function CustomTooltip({ active, payload }: { active?: boolean; payload?: Array<{ payload: ChartPoint }> }) {
-  if (!active || !payload?.[0]) return null;
-  const data = payload[0].payload;
+  const data = payload?.[0]?.payload;
+  if (!active || !data || data.value == null) return null;
   return (
     <div style={{
       background: 'var(--bg-elevated)',
@@ -182,17 +191,28 @@ function LaneLabel({ text }: { text: string }) {
   );
 }
 
-export function GlucoseChart({ history, current, timeRange, onTimeRangeChange, ranges = DEFAULT_RANGES, chartEvents, basalSeries, overlays }: Props) {
+export function GlucoseChart({
+  history, current, timeRange, onTimeRangeChange, ranges = DEFAULT_RANGES, chartEvents, basalSeries, pumpDataTime, overlays,
+}: Props) {
   const { theme } = useTheme();
+  useTick(60000); // keep the time axis moving when readings stop arriving
 
-  // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
+  // eslint-disable-next-line react-hooks/purity -- useTick re-renders keep this fresh
   const now = Date.now();
   const cutoff = now - timeRange * 60 * 60 * 1000;
-  // fold the current reading into the series (same 5-min bucketing the rest of
-  // the app uses) so the chart can never trail the big number
+  // fold the current reading into the series so the chart can never trail the big number
   const series = current ? mergeReadings(history, [current]) : history;
   const filtered = series.filter(r => r.timestamp.getTime() >= cutoff);
-  const showBasal = !!overlays?.basal && !!basalSeries?.length;
+  // every lane shares this domain; a reading dated a little ahead of the pc
+  // clock widens it for all of them, never for one lane alone
+  const xMax = Math.max(now, filtered.at(-1)?.timestamp.getTime() ?? now);
+  const xDomain: [number, number] = [cutoff, xMax];
+  // basal is known up to the pump's last report, or its last basal change if
+  // that was logged after the report
+  const lastBasalChange = basalSeries?.at(-1)?.t.getTime() ?? -Infinity;
+  const basalEnd = Math.min(Math.max(pumpDataTime?.getTime() ?? -Infinity, lastBasalChange), xMax);
+  const basal = overlays?.basal && basalSeries ? basalRows(basalSeries, cutoff, basalEnd) : [];
+  const showBasal = basal.length > 0;
 
   if (filtered.length === 0) {
     return (
@@ -205,52 +225,37 @@ export function GlucoseChart({ history, current, timeRange, onTimeRangeChange, r
     );
   }
 
-  const data: ChartPoint[] = filtered.map(r => ({
-    timeLabel: formatTimestamp(r.timestamp),
-    time: r.timestamp.getTime(),
-    value: r.value,
-    color: getGlucoseColor(r.value, ranges),
-    laneY: 0.5,
+  const data: ChartPoint[] = glucoseRows(filtered).map(row => ({
+    ...row,
+    timeLabel: row.value == null ? '' : formatTimestamp(new Date(row.time)),
+    color: row.value == null ? 'transparent' : getGlucoseColor(row.value, ranges),
   }));
-  const latestTime = data[data.length - 1].time;
+  const latestTime = filtered[filtered.length - 1].timestamp.getTime();
 
-  // basal: each point carries the most recent rate at-or-before its time
-  let maxBasal = 0;
-  if (showBasal && basalSeries) {
+  const maxBasal = Math.max(0, ...basal.map(b => b.rate));
+  if (basal.length) {
+    // tooltip: the rate in effect at each reading the basal lane covers
     let bi = 0;
     let rate: number | undefined;
     for (const p of data) {
-      while (bi < basalSeries.length && basalSeries[bi].t.getTime() <= p.time) {
-        rate = basalSeries[bi].rate;
-        bi++;
-      }
-      if (rate != null) {
-        p.basalRate = rate;
-        if (rate > maxBasal) maxBasal = rate;
-      }
+      if (p.time > basalEnd) break;
+      while (bi < basal.length && basal[bi].time <= p.time) rate = basal[bi++].rate;
+      p.basalRate = rate;
     }
   }
 
-  // event markers: bucket each visible event to the nearest chart point
   const typeVisible = (t: ChartEventMarker['type']): boolean =>
     t === 'food' ? !!overlays?.boluses
     : t === 'correction' || t === 'autoCorrection' ? !!overlays?.corrections
     : t === 'suspend' ? !!overlays?.suspends
     : !!overlays?.siteChanges;
-  const visibleEvents = (chartEvents ?? []).filter(e => typeVisible(e.type) && e.t.getTime() >= cutoff);
-  const showEvents = visibleEvents.length > 0;
-  if (showEvents) {
-    for (const e of visibleEvents) {
-      const t = e.t.getTime();
-      let best = 0;
-      for (let i = 1; i < data.length; i++) {
-        if (Math.abs(data[i].time - t) < Math.abs(data[best].time - t)) best = i;
-      }
-      (data[best].markers ??= []).push(e);
-    }
-  }
+  const events: EventRow[] = eventSlots(
+    (chartEvents ?? []).filter(e => typeVisible(e.type) && e.t.getTime() >= cutoff && e.t.getTime() <= xMax),
+    timeRange * HOUR_MS * EVENT_SLOT_FRACTION,
+  ).map(slot => ({ ...slot, laneY: 0.5 }));
+  const showEvents = events.length > 0;
 
-  const values = data.map(d => d.value);
+  const values = filtered.map(r => r.value);
   const minVal = Math.min(40, ...values);
   const maxVal = Math.max(230, ...values);
   const yMax = maxVal > 230 ? Math.ceil((maxVal + 10) / 10) * 10 : 230;
@@ -262,7 +267,6 @@ export function GlucoseChart({ history, current, timeRange, onTimeRangeChange, r
   const timeTicks = buildTimeTicks(cutoff, now, timeRange);
   const dotRadius = timeRange >= 12 ? 2 : 3;
   const axisColor = theme.vars['--text-muted'] || '#475569';
-  const xDomain: [number, number] = [cutoff, now];
 
   return (
     <div className="flex flex-col h-full">
@@ -283,7 +287,7 @@ export function GlucoseChart({ history, current, timeRange, onTimeRangeChange, r
 
             <CartesianGrid horizontal vertical={false} stroke="var(--chart-grid)" />
 
-            <XAxis dataKey="time" type="number" scale="time" domain={xDomain} ticks={timeTicks} hide />
+            <XAxis dataKey="time" type="number" scale="time" domain={xDomain} allowDataOverflow ticks={timeTicks} hide />
             <YAxis
               domain={[minVal, yMax]} ticks={yTicks} width={AXIS_WIDTH}
               stroke={axisColor} fontSize={10} tickLine={false} axisLine={false}
@@ -307,7 +311,6 @@ export function GlucoseChart({ history, current, timeRange, onTimeRangeChange, r
                 />
               )}
               activeDot={{ r: 5, stroke: 'var(--chart-line)', strokeWidth: 2, fill: 'var(--bg-elevated)' }}
-              connectNulls
               filter={theme.chartGlow ? 'url(#chartGlow)' : undefined}
               isAnimationActive={false}
             />
@@ -319,12 +322,12 @@ export function GlucoseChart({ history, current, timeRange, onTimeRangeChange, r
       {showEvents && (
         <div className="relative flex-shrink-0" style={{ height: 26, borderTop: '1px solid var(--border)' }}>
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={data} margin={LANE_MARGIN}>
-              <XAxis dataKey="time" type="number" scale="time" domain={xDomain} hide />
+            <ComposedChart data={events} margin={LANE_MARGIN}>
+              <XAxis dataKey="time" type="number" scale="time" domain={xDomain} allowDataOverflow hide />
               <YAxis domain={[0, 1]} width={AXIS_WIDTH} tick={false} tickLine={false} axisLine={false} />
               <Line
                 dataKey="laneY" stroke="none" isAnimationActive={false}
-                dot={(props: Record<string, unknown>) => <MarkerDot {...(props as { cx?: number; cy?: number; payload?: ChartPoint })} />}
+                dot={(props: Record<string, unknown>) => <MarkerDot {...(props as { cx?: number; cy?: number; payload?: EventRow })} />}
                 activeDot={false}
               />
             </ComposedChart>
@@ -337,11 +340,11 @@ export function GlucoseChart({ history, current, timeRange, onTimeRangeChange, r
       {showBasal && (
         <div className="relative flex-shrink-0" style={{ height: 44, borderTop: '1px solid var(--border)' }}>
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={data} margin={{ ...LANE_MARGIN, top: 4 }}>
-              <XAxis dataKey="time" type="number" scale="time" domain={xDomain} hide />
+            <ComposedChart data={basal} margin={{ ...LANE_MARGIN, top: 4 }}>
+              <XAxis dataKey="time" type="number" scale="time" domain={xDomain} allowDataOverflow hide />
               <YAxis domain={[0, Math.max(maxBasal, 0.1) * 1.15]} width={AXIS_WIDTH} tick={false} tickLine={false} axisLine={false} />
               <Area
-                dataKey="basalRate" type="stepAfter"
+                dataKey="rate" type="stepAfter"
                 fill="var(--chart-basal)" fillOpacity={0.18}
                 stroke="var(--chart-basal)" strokeOpacity={0.5} strokeWidth={1}
                 isAnimationActive={false}
@@ -357,7 +360,7 @@ export function GlucoseChart({ history, current, timeRange, onTimeRangeChange, r
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={data} margin={LANE_MARGIN}>
             <XAxis
-              dataKey="time" type="number" scale="time" domain={xDomain}
+              dataKey="time" type="number" scale="time" domain={xDomain} allowDataOverflow
               ticks={timeTicks} tickFormatter={(ms: number) => formatTick(ms, timeRange)}
               stroke={axisColor} fontSize={10} tickLine={false} axisLine={false}
             />

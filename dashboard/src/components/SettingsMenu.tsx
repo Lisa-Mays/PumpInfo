@@ -65,6 +65,9 @@ export function SettingsMenu({ settings, onUpdate, onDisconnect, onShowHealth }:
           style={{
             top: 'calc(100% + 6px)',
             width: '232px',
+            // a short window (the 400px-tall default) would cut the menu off
+            maxHeight: 'calc(100vh - 56px)',
+            overflowY: 'auto',
             padding: '12px',
             background: 'var(--bg-elevated)',
             border: '1px solid var(--border-strong)',

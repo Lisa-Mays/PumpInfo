@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "PumpDash",
-  "version": "2.0.0",
+  "version": "../package.json",
   "identifier": "com.pumpdash.glucose",
   "build": {
     "frontendDist": "../dist",
@@ -19,12 +19,12 @@
         "minHeight": 300,
         "resizable": true,
         "fullscreen": false,
-        "decorations": true,
+        "decorations": false,
         "transparent": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:8765 ws://127.0.0.1:8765; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:8765 ws://127.0.0.1:8765; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:"
     }
   },
   "bundle": {
@@ -40,6 +40,9 @@
     "externalBin": [
       "binaries/pumpdash-backend"
     ],
+    "macOS": {
+      "minimumSystemVersion": "13.3"
+    },
     "windows": {
       "nsis": {
         "installMode": "both",

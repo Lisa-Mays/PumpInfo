@@ -3,12 +3,13 @@ import type { GlucoseReading, GlucoseRange, PumpStatus, BolusEvent, ConnectionSt
 import {
   formatTimestampFull, getTimeSinceShort, calculateAverageBG,
   calculateTimeInRange, getBatteryLevel, getInsulinLevel, getUploadLevel,
-  STATUS_COLORS, type StatusLevel,
+  isPumpDataStale, pumpDataTime, STATUS_COLORS, type StatusLevel,
 } from '../utils/glucose';
 import { ThemeSwitcher } from './ThemeSwitcher';
 import { SettingsMenu } from './SettingsMenu';
 import { ConnectionHealth } from './ConnectionHealth';
 import type { Settings } from '../hooks/useSettings';
+import type { SignInRejected } from '../hooks/useBackend';
 import { useTick } from '../hooks/useTick';
 
 interface Props {
@@ -40,7 +41,7 @@ function levelToTone(level: StatusLevel): PillTone {
   return level === 'ok' ? 'default' : level;
 }
 
-function Pill({ label, value, unit, tone = 'default', valueColor, title }: {
+function Pill({ label, value, unit, tone = 'default', valueColor, title, dim = false }: {
   label: string;
   value: string | number | null;
   unit?: string;
@@ -48,12 +49,14 @@ function Pill({ label, value, unit, tone = 'default', valueColor, title }: {
   /** overrides the tone's value color (e.g. goal-tinted TIR) */
   valueColor?: string;
   title?: string;
+  /** last-known value, no longer current */
+  dim?: boolean;
 }) {
   const t = TONE_STYLES[tone];
   return (
     <div
-      className="surface-pill flex items-center gap-2 px-3.5 py-1.5 rounded-[10px] border transition-colors"
-      style={{ background: t.bg, borderColor: t.border }}
+      className="surface-pill flex items-center gap-2 px-3.5 py-1.5 rounded-[10px] border transition-colors whitespace-nowrap"
+      style={{ background: t.bg, borderColor: t.border, opacity: dim ? 0.55 : 1 }}
       title={title}
     >
       <span className="text-[11px] font-medium uppercase tracking-[0.06em]" style={{ color: 'var(--text-muted)' }}>{label}</span>
@@ -64,13 +67,25 @@ function Pill({ label, value, unit, tone = 'default', valueColor, title }: {
   );
 }
 
-export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, wsStatus, dexcomConnected, tandemConnected, currentReading, ranges, settings, onUpdateSettings, onDisconnect }: Pick<Props, 'history' | 'iob' | 'dailyCarbs' | 'pumpStatus'> & {
-  status: Exclude<ConnectionStatus, 'error'>;
-  wsStatus: ConnectionStatus;
+function pumpTitle(base: string, pump: PumpStatus, estimated: boolean, stale: boolean): string {
+  const t = pumpDataTime(pump);
+  const when = t ? `pump data from ${formatTimestampFull(t)}` : null;
+  const how = estimated ? 'estimated between hourly pump uploads' : null;
+  return [base, how, when, stale ? 'not current' : null].filter(Boolean).join(' · ');
+}
+
+export function TopBar({
+  history, iob, dailyCarbs, pumpStatus, status, dexcomConnected, tandemConnected, currentReading, ranges,
+  alert, rejected, refused, settings, onUpdateSettings, onDisconnect,
+}: Pick<Props, 'history' | 'iob' | 'dailyCarbs' | 'pumpStatus'> & {
+  status: ConnectionStatus;
   dexcomConnected: boolean;
   tandemConnected: boolean;
   currentReading: GlucoseReading | null;
   ranges?: GlucoseRange;
+  alert: string | null;
+  rejected: SignInRejected;
+  refused: boolean;
   settings: Settings;
   onUpdateSettings: (patch: Partial<Settings>) => void;
   onDisconnect: () => void;
@@ -84,6 +99,7 @@ export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, wsStatus,
   const tir = calculateTimeInRange(last24h, ranges);
   // 70%+ time-in-range is the standard clinical goal
   const tirColor = tir !== null && tir >= 70 ? 'var(--glucose-in-range)' : undefined;
+  const pumpStale = isPumpDataStale(pumpStatus, status === 'connected');
 
   const statusColor = status === 'connected' ? 'var(--status-ok)'
     : status === 'connecting' ? 'var(--status-warn)'
@@ -97,9 +113,10 @@ export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, wsStatus,
       className="flex items-center gap-2 pr-4 py-2.5 border-b"
       style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', paddingLeft: '12px' }}
     >
-      <Pill label="IOB" value={iob !== null ? `${iob}` : null} unit="U" tone="accent" title="Insulin on board" />
+      <Pill label="IOB" value={iob} unit="U" tone="accent" dim={pumpStale}
+        title={pumpTitle('Insulin on board', pumpStatus, pumpStatus.iobEstimated, pumpStale)} />
       <Pill label="Avg" value={avgBG} unit="mg/dL" title="Average glucose, last 24h" />
-      <Pill label="Carbs" value={dailyCarbs} unit="g" title="Carbohydrates today" />
+      <Pill label="Carbs" value={dailyCarbs} unit="g" dim={pumpStale} title="Carbohydrates today" />
       <Pill label="TIR" value={tir} unit="%" valueColor={tirColor} title="Time in range, last 24h (goal 70%+)" />
 
       <div className="ml-auto flex items-center gap-2.5 relative">
@@ -114,6 +131,17 @@ export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, wsStatus,
               {pumpStatus.userMode === 'sleep' ? 'Sleep' : 'Exercise'}
             </span>
           </div>
+        )}
+        {alert && (
+          <button
+            data-health-toggle
+            onClick={() => setHealthOpen(o => !o)}
+            title="Connection health"
+            className="text-[12px] font-semibold bg-transparent border-none cursor-pointer p-0"
+            style={{ color: 'var(--status-danger)' }}
+          >
+            {alert}
+          </button>
         )}
         {(pumpStatus.controlIq === 'suspended' || pumpStatus.controlIq === 'off') && (
           <span className="text-[12px] font-semibold" style={{ color: 'var(--status-danger)' }}>
@@ -141,6 +169,7 @@ export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, wsStatus,
         <ThemeSwitcher />
         {(status !== 'connected' || settings.showLiveIndicator) && (
           <button
+            data-health-toggle
             onClick={() => setHealthOpen(o => !o)}
             title="Connection health"
             className="flex items-center gap-1.5 bg-transparent border-none cursor-pointer p-0"
@@ -152,11 +181,13 @@ export function TopBar({ history, iob, dailyCarbs, pumpStatus, status, wsStatus,
         <ConnectionHealth
           open={healthOpen}
           onClose={() => setHealthOpen(false)}
-          wsStatus={wsStatus}
+          wsStatus={status}
           dexcomConnected={dexcomConnected}
           tandemConnected={tandemConnected}
           currentReading={currentReading}
           pumpStatus={pumpStatus}
+          rejected={rejected}
+          refused={refused}
         />
       </div>
     </div>
@@ -202,25 +233,26 @@ function getSensorCountdown(sessionStart: Date): { text: string; level: StatusLe
   return { text: 'expired', level: 'danger' };
 }
 
-/** compact right-cluster status entry; colored only when it needs attention */
+/** right-cluster status entry, sized like the pills; colored only when it needs attention */
 function StatusItem({ label, value, level = 'ok', title, className }: {
   label: string; value: string; level?: StatusLevel; title?: string; className?: string;
 }) {
-  const color = level === 'ok' ? 'var(--text-muted)' : STATUS_COLORS[level];
+  const color = level === 'ok' ? undefined : STATUS_COLORS[level];
   return (
-    <span className={className} title={title} style={{ color }}>
-      <span style={{ color: level === 'ok' ? 'var(--text-muted)' : color, opacity: level === 'ok' ? 0.85 : 1 }}>{label} </span>
-      <span className="tabular-nums" style={{ fontWeight: level === 'ok' ? 400 : 600 }}>{value}</span>
+    <span className={`flex items-baseline gap-1.5 ${className ?? ''}`} title={title}>
+      <span className="text-[11px] font-medium uppercase tracking-[0.06em]" style={{ color: color ?? 'var(--text-muted)' }}>{label}</span>
+      <span className="text-[15px] font-semibold tabular-nums" style={{ color: color ?? 'var(--text-primary)' }}>{value}</span>
     </span>
   );
 }
 
 function Sep({ className }: { className?: string }) {
-  return <span aria-hidden className={className} style={{ color: 'var(--text-muted)', opacity: 0.45 }}>·</span>;
+  return <span aria-hidden className={`text-[15px] ${className ?? ''}`} style={{ color: 'var(--text-muted)', opacity: 0.45 }}>·</span>;
 }
 
-export function BottomBar({ pumpStatus, lastBolus, settings }: Pick<Props, 'pumpStatus' | 'lastBolus'> & { settings: Settings }) {
+export function BottomBar({ pumpStatus, lastBolus, settings, connected }: Pick<Props, 'pumpStatus' | 'lastBolus'> & { settings: Settings; connected: boolean }) {
   useTick(15000); // re-render every 15s so relative times stay fresh
+  const pumpStale = isPumpDataStale(pumpStatus, connected);
 
   const bolusText = lastBolus
     ? `${lastBolus.units}U${lastBolus.carbs ? ` (${lastBolus.carbs}g)` : ''} · ${getTimeSinceShort(lastBolus.timestamp)}`
@@ -233,7 +265,11 @@ export function BottomBar({ pumpStatus, lastBolus, settings }: Pick<Props, 'pump
     ? getSiteCountdown(pumpStatus.lastSiteChange, settings.siteIntervalDays)
     : null;
   const sensor = pumpStatus.cgmSessionStart ? getSensorCountdown(pumpStatus.cgmSessionStart) : null;
-  const uploadLevel = pumpStatus.lastUploadTime ? getUploadLevel(pumpStatus.lastUploadTime) : 'ok';
+  const dataTime = pumpDataTime(pumpStatus);
+  const uploadLevel = dataTime ? getUploadLevel(dataTime) : 'ok';
+  // in a very narrow window, sensor and site make room unless they need attention
+  const sensorNarrow = sensor?.level === 'ok' ? 'hide-very-narrow' : undefined;
+  const siteNarrow = (siteCountdown?.level ?? 'ok') === 'ok' ? 'hide-very-narrow' : undefined;
 
   return (
     <div
@@ -251,20 +287,22 @@ export function BottomBar({ pumpStatus, lastBolus, settings }: Pick<Props, 'pump
       )}
       <Pill
         label="Insulin"
-        value={pumpStatus.insulinRemaining !== null ? `${pumpStatus.insulinRemaining}` : null}
+        value={pumpStatus.insulinRemaining}
         unit="U"
         tone={levelToTone(insulinLevel)}
-        title="Estimated insulin remaining in cartridge"
+        dim={pumpStale}
+        title={pumpTitle('Insulin remaining in cartridge', pumpStatus, pumpStatus.insulinEstimated, pumpStale)}
       />
       <Pill
         label="Battery"
         value={pumpStatus.batteryPercent !== null ? `${pumpStatus.batteryPercent}` : null}
         unit="%"
         tone={levelToTone(batteryLevel)}
+        dim={pumpStale}
         title={pumpStatus.lastChargeTime ? `Pump battery · charged ${getTimeSinceShort(pumpStatus.lastChargeTime)}` : 'Pump battery'}
       />
 
-      <div className="ml-auto flex items-center gap-2.5 text-[12px] whitespace-nowrap min-w-0">
+      <div className="ml-auto flex items-center gap-3 whitespace-nowrap min-w-0">
         {pumpStatus.lastChargeTime && (
           <>
             <StatusItem className="hide-narrow" label="Charged" value={getTimeSinceShort(pumpStatus.lastChargeTime)}
@@ -274,22 +312,22 @@ export function BottomBar({ pumpStatus, lastBolus, settings }: Pick<Props, 'pump
         )}
         {sensor && (
           <>
-            <StatusItem label="Sensor" value={sensor.text} level={sensor.level}
+            <StatusItem className={sensorNarrow} label="Sensor" value={sensor.text} level={sensor.level}
               title={pumpStatus.cgmSessionStart ? `Session started ${formatTimestampFull(pumpStatus.cgmSessionStart)} · 10 days + 12h grace` : undefined} />
-            <Sep />
+            <Sep className={sensorNarrow} />
           </>
         )}
         {siteCountdown ? (
-          <StatusItem label="Site" value={siteCountdown.text} level={siteCountdown.level}
+          <StatusItem className={siteNarrow} label="Site" value={siteCountdown.text} level={siteCountdown.level}
             title={pumpStatus.lastSiteChange ? `Last change ${formatTimestampFull(pumpStatus.lastSiteChange)} · every ${settings.siteIntervalDays}d` : undefined} />
         ) : (
-          <StatusItem label="Site" value={pumpStatus.lastSiteChange ? getTimeSinceShort(pumpStatus.lastSiteChange) : '---'}
+          <StatusItem className={siteNarrow} label="Site" value={pumpStatus.lastSiteChange ? getTimeSinceShort(pumpStatus.lastSiteChange) : '---'}
             title={pumpStatus.lastSiteChange ? formatTimestampFull(pumpStatus.lastSiteChange) : undefined} />
         )}
-        <Sep className="hide-very-narrow" />
-        <StatusItem className="hide-very-narrow" label="Pump data" value={pumpStatus.lastUploadTime ? getTimeSinceShort(pumpStatus.lastUploadTime) : '---'}
+        <Sep className={siteNarrow} />
+        <StatusItem label="Pump data" value={dataTime ? getTimeSinceShort(dataTime) : '---'}
           level={uploadLevel}
-          title={pumpStatus.lastUploadTime ? `Last upload ${formatTimestampFull(pumpStatus.lastUploadTime)} · uploads roughly hourly` : undefined} />
+          title={dataTime ? `Pump data from ${formatTimestampFull(dataTime)} · uploads roughly hourly` : undefined} />
       </div>
     </div>
   );

@@ -1,5 +1,4 @@
-"""provider registry. the server picks providers here and only ever talks to
-the CGMProvider / PumpProvider interfaces after that."""
+"""picks the live or demo implementation of each provider."""
 
 from .base import CGMProvider, PumpProvider, Poller
 from .demo import DemoCGMProvider, DemoPumpProvider

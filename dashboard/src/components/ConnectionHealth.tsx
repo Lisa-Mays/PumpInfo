@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import type { GlucoseReading, PumpStatus, ConnectionStatus } from '../types/glucose';
-import { getTimeSinceShort, formatTimestampFull, STATUS_COLORS, type StatusLevel } from '../utils/glucose';
+import {
+  getTimeSinceShort, formatTimestampFull, getUploadLevel, isReadingStale, pumpDataTime, STATUS_COLORS, type StatusLevel,
+} from '../utils/glucose';
 import { useTick } from '../hooks/useTick';
-
-const API_URL = 'http://127.0.0.1:8765';
+import { apiFetch } from '../api';
+import type { SignInRejected } from '../hooks/useBackend';
 
 interface Props {
   open: boolean;
@@ -13,6 +15,8 @@ interface Props {
   tandemConnected: boolean;
   currentReading: GlucoseReading | null;
   pumpStatus: PumpStatus;
+  rejected: SignInRejected;
+  refused: boolean;
 }
 
 type BackendState = 'checking' | 'running' | 'unreachable';
@@ -47,22 +51,28 @@ interface UploadPatterns {
   total_detections: number;
 }
 
-export function ConnectionHealth({ open, onClose, wsStatus, dexcomConnected, tandemConnected, currentReading, pumpStatus }: Props) {
+// mounted only while open, so every open starts a fresh backend probe
+export function ConnectionHealth({ open, ...rest }: Props) {
+  return open ? <HealthPanel {...rest} /> : null;
+}
+
+function HealthPanel({
+  onClose, wsStatus, dexcomConnected, tandemConnected, currentReading, pumpStatus, rejected, refused,
+}: Omit<Props, 'open'>) {
   const [backend, setBackend] = useState<BackendState>('checking');
   const [demo, setDemo] = useState(false);
   const [patterns, setPatterns] = useState<UploadPatterns | null>(null);
   const [showUploads, setShowUploads] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  useTick(15000); // keep relative times fresh while open
+  useTick(15000); // keep relative times fresh
 
-  // probe the backend each time the panel opens
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset probe state on each open
-    setBackend('checking');
-    fetch(`${API_URL}/health`)
-      .then(r => r.json())
+    apiFetch('/health')
+      .then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then(data => {
         if (cancelled) return;
         setBackend('running');
@@ -70,18 +80,20 @@ export function ConnectionHealth({ open, onClose, wsStatus, dexcomConnected, tan
       })
       .catch(() => { if (!cancelled) setBackend('unreachable'); });
     if (tandemConnected) {
-      fetch(`${API_URL}/tandem/patterns`)
+      apiFetch('/tandem/patterns')
         .then(r => r.json())
         .then(data => { if (!cancelled && data && !data.error) setPatterns(data); })
         .catch(() => { /* stats are optional, row just stays hidden */ });
     }
     return () => { cancelled = true; };
-  }, [open, tandemConnected]);
+  }, [tandemConnected]);
 
   useEffect(() => {
-    if (!open) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) onClose();
+      const target = e.target as Element;
+      // the toggle button lives outside the panel and closes it on its own click
+      if (target.closest?.('[data-health-toggle]')) return;
+      if (rootRef.current && !rootRef.current.contains(target)) onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('mousedown', onPointerDown);
@@ -90,33 +102,31 @@ export function ConnectionHealth({ open, onClose, wsStatus, dexcomConnected, tan
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose]);
+  }, [onClose]);
 
-  if (!open) return null;
-
-  // eslint-disable-next-line react-hooks/purity -- useTick re-renders keep ages fresh
-  const readingAgeMs = currentReading ? Date.now() - currentReading.timestamp.getTime() : null;
-  const dexLevel: StatusLevel = !dexcomConnected ? 'danger'
-    : readingAgeMs !== null && readingAgeMs > 15 * 60 * 1000 ? 'warn'
+  const dexLevel: StatusLevel = !dexcomConnected || rejected.dexcom ? 'danger'
+    : currentReading && isReadingStale(currentReading) ? 'warn'
     : 'ok';
   const dexLabel = !dexcomConnected ? 'Not connected'
+    : rejected.dexcom ? 'Password rejected'
     : dexLevel === 'warn' ? 'Stale data'
     : 'Connected';
 
-  // eslint-disable-next-line react-hooks/purity -- useTick re-renders keep ages fresh
-  const uploadAgeMs = pumpStatus.lastUploadTime ? Date.now() - pumpStatus.lastUploadTime.getTime() : null;
-  const tanLevel: StatusLevel = !tandemConnected ? 'danger'
-    : uploadAgeMs !== null && uploadAgeMs > 3 * 60 * 60 * 1000 ? 'warn'
+  const dataTime = pumpDataTime(pumpStatus);
+  const tanLevel: StatusLevel = !tandemConnected || rejected.tandem ? 'danger'
+    : dataTime ? getUploadLevel(dataTime)
     : 'ok';
   const tanLabel = !tandemConnected ? 'Not connected'
-    : tanLevel === 'warn' ? 'Upload overdue'
+    : rejected.tandem ? 'Password rejected'
+    : tanLevel !== 'ok' ? 'Upload overdue'
     : 'Connected';
 
   const wsLevel: StatusLevel = wsStatus === 'connected' ? 'ok' : wsStatus === 'connecting' ? 'warn' : 'danger';
   const wsLabel = wsStatus === 'connected' ? 'Connected' : wsStatus === 'connecting' ? 'Connecting…' : 'Disconnected';
 
-  const beLevel: StatusLevel = backend === 'running' ? 'ok' : backend === 'checking' ? 'warn' : 'danger';
-  const beLabel = backend === 'running' ? (demo ? 'Running (demo)' : 'Running') : backend === 'checking' ? 'Checking…' : 'Unreachable';
+  const beLevel: StatusLevel = refused ? 'danger' : backend === 'running' ? 'ok' : backend === 'checking' ? 'warn' : 'danger';
+  const beLabel = refused ? 'Owned by another copy'
+    : backend === 'running' ? (demo ? 'Running (demo)' : 'Running') : backend === 'checking' ? 'Checking…' : 'Unreachable';
 
   return (
     <div
@@ -125,6 +135,8 @@ export function ConnectionHealth({ open, onClose, wsStatus, dexcomConnected, tan
       style={{
         top: 'calc(100% + 6px)',
         width: '260px',
+        maxHeight: 'calc(100vh - 56px)',
+        overflowY: 'auto',
         padding: '14px',
         background: 'var(--bg-elevated)',
         border: '1px solid var(--border-strong)',
@@ -137,11 +149,13 @@ export function ConnectionHealth({ open, onClose, wsStatus, dexcomConnected, tan
           Connection health
         </span>
         <Row name="Dexcom" level={dexLevel} label={dexLabel}
-          detail={currentReading ? `Last reading: ${getTimeSinceShort(currentReading.timestamp)}` : dexcomConnected ? 'Waiting for data…' : null}
+          detail={rejected.dexcom ? 'Disconnect, then sign in again'
+            : currentReading ? `Last reading: ${getTimeSinceShort(currentReading.timestamp)}` : dexcomConnected ? 'Waiting for data…' : null}
           detailTitle={currentReading ? formatTimestampFull(currentReading.timestamp) : undefined} />
         <Row name="Tandem" level={tanLevel} label={tanLabel}
-          detail={pumpStatus.lastUploadTime ? `Last pump data: ${getTimeSinceShort(pumpStatus.lastUploadTime)}` : tandemConnected ? 'Waiting for data…' : null}
-          detailTitle={pumpStatus.lastUploadTime ? formatTimestampFull(pumpStatus.lastUploadTime) : undefined} />
+          detail={rejected.tandem ? 'Disconnect, then sign in again'
+            : dataTime ? `Last pump data: ${getTimeSinceShort(dataTime)}` : tandemConnected ? 'Waiting for data…' : null}
+          detailTitle={dataTime ? formatTimestampFull(dataTime) : undefined} />
         {patterns?.avg_upload_interval != null && (
           <div className="flex flex-col gap-0.5 pl-24 ml-2">
             <button
@@ -157,7 +171,6 @@ export function ConnectionHealth({ open, onClose, wsStatus, dexcomConnected, tan
               <div className="flex flex-col">
                 {patterns.recent_detections.slice(-8).map((iso, i, arr) => {
                   const d = new Date(iso);
-                  // gap to the previous shown detection, when available
                   const prev = i > 0 ? new Date(arr[i - 1]) : null;
                   const gapMin = prev ? Math.round((d.getTime() - prev.getTime()) / 60000) : null;
                   return (

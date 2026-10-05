@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import { THEMES, DEFAULT_THEME, LEGACY_THEME_MAP, type ThemeId, type ThemeDefinition } from './definitions';
+import { THEMES, DEFAULT_THEME, type ThemeId, type ThemeDefinition } from './definitions';
 
 interface ThemeContextValue {
   themeId: ThemeId;
@@ -13,31 +13,20 @@ const ThemeContext = createContext<ThemeContextValue>({
   setTheme: () => {},
 });
 
-// v2: the 2.x theme lineup. v1 ids (including old "glass") migrate once via LEGACY_THEME_MAP.
+// v2: the 2.x theme ids. a 1.x choice under the old key is not carried over
 const STORAGE_KEY = 'pumpdash_theme_v2';
-const LEGACY_STORAGE_KEY = 'pumpdash_theme';
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [themeId, setThemeId] = useState<ThemeId>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved && saved in THEMES) return saved as ThemeId;
-      const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
-      if (legacy) {
-        // legacy map wins: v1 "glass" was the navy default, whose successor is midnight
-        const mapped = (LEGACY_THEME_MAP[legacy] ?? (legacy in THEMES ? legacy : undefined)) as ThemeId | undefined;
-        if (mapped && mapped in THEMES) {
-          localStorage.setItem(STORAGE_KEY, mapped);
-          return mapped;
-        }
-      }
-    } catch {}
+    } catch { /* storage unavailable: default theme */ }
     return DEFAULT_THEME;
   });
 
   const theme = THEMES[themeId];
 
-  // Apply CSS variables to :root whenever theme changes
   useEffect(() => {
     const root = document.documentElement;
     for (const [key, value] of Object.entries(theme.vars)) {
@@ -55,7 +44,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setTheme = useCallback((id: ThemeId) => {
     setThemeId(id);
-    try { localStorage.setItem(STORAGE_KEY, id); } catch {}
+    try { localStorage.setItem(STORAGE_KEY, id); } catch { /* not remembered */ }
   }, []);
 
   return (

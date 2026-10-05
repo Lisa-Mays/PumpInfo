@@ -10,46 +10,113 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# read-only by default; only the release job can write
+permissions:
+  contents: read
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: dashboard/backend/.python-version
+          # the newest patch release, not whatever the runner image cached
+          check-latest: true
+          cache: pip
+          cache-dependency-path: dashboard/backend/requirements*
+
+      - name: Backend tests
+        working-directory: dashboard/backend
+        run: |
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install -r requirements-dev.txt
+          python -m pytest -q
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Frontend lint, tests and type check
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+
   build-backend:
+    needs: test
     strategy:
       matrix:
         include:
           - os: macos-latest
-            target: aarch64-apple-darwin
             binary_name: pumpdash-backend
             artifact_name: pumpdash-backend-macos
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
             binary_name: pumpdash-backend.exe
             artifact_name: pumpdash-backend-windows
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
         with:
-          python-version: '3.13'
+          persist-credentials: false
 
-      - name: Install backend dependencies
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: dashboard/backend/.python-version
+          check-latest: true
+          cache: pip
+          cache-dependency-path: dashboard/backend/requirements.lock
+
+      - name: Install backend build dependencies
         working-directory: dashboard/backend
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller==6.22.1
+        run: python -m pip install --require-hashes -r requirements.lock
 
       - name: Build backend with PyInstaller
         working-directory: dashboard/backend
+        run: pyinstaller --noconfirm pumpdash-backend.spec
+
+      # start the frozen binary on simulated data and stop it the way the app
+      # does, so a missing module fails here instead of on someone's machine
+      - name: Smoke-test the frozen backend
+        working-directory: dashboard/backend
         shell: bash
-        run: pyinstaller --onefile --name pumpdash-backend server.py --hidden-import=uvicorn.logging --hidden-import=uvicorn.loops.auto --hidden-import=uvicorn.protocols.http.auto --hidden-import=uvicorn.protocols.websockets.auto --hidden-import=uvicorn.lifespan.on --hidden-import=pydexcom --hidden-import=pydexcom.const --hidden-import=pydexcom.errors --hidden-import=keyring.backends --hidden-import=keyring.backends.macOS --hidden-import=keyring.backends.Windows --hidden-import=demo_data --hidden-import=dexcom_client --hidden-import=tandem_client --hidden-import=tandem_poller --hidden-import=pump_estimator --hidden-import=event_decoder --hidden-import=secure_creds --hidden-import=providers --hidden-import=providers.base --hidden-import=providers.dexcom --hidden-import=providers.tandem --hidden-import=providers.demo
+        timeout-minutes: 3
+        env:
+          PUMPDASH_DEMO: '1'
+          PUMPDASH_TOKEN: smoke-test
+        run: |
+          # stdin from /dev/null: a closed pipe there means "the app went away"
+          ./dist/${{ matrix.binary_name }} --port 8765 < /dev/null > smoke.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat smoke.log' EXIT
+          auth="Authorization: Bearer $PUMPDASH_TOKEN"
+          for _ in $(seq 1 90); do
+            if curl -fsS -H "$auth" http://127.0.0.1:8765/health -o health.json 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cat health.json
+          grep -q '"status":"ok"' health.json
+          # the token guard is part of what ships
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/health)" = 401
+          curl -fsS -X POST -H "$auth" http://127.0.0.1:8765/shutdown
+          # a non-zero exit after /shutdown fails the step
+          wait "$pid"
 
       - name: Upload backend binary
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: dashboard/backend/dist/${{ matrix.binary_name }}
+          if-no-files-found: error
 
   build-tauri:
     needs: build-backend
@@ -58,49 +125,59 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
+            bundles: app
             backend_artifact: pumpdash-backend-macos
             backend_binary: pumpdash-backend
             sidecar_name: pumpdash-backend-aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            bundles: nsis
             backend_artifact: pumpdash-backend-windows
             backend_binary: pumpdash-backend.exe
             sidecar_name: pumpdash-backend-x86_64-pc-windows-msvc.exe
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Set version from git tag
-        shell: bash
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then VERSION="0.0.0"; fi
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-          # patch tauri.conf.json
-          cd dashboard/src-tauri
-          sed -i.bak "s/\"version\": \".*\"/\"version\": \"$VERSION\"/" tauri.conf.json && rm -f tauri.conf.json.bak
-          # patch window title to include version
-          sed -i.bak "s/\"title\": \"PumpDash\"/\"title\": \"PumpDash $VERSION\"/" tauri.conf.json && rm -f tauri.conf.json.bak
-          # patch Cargo.toml
-          sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml && rm -f Cargo.toml.bak
-          echo "Set version to $VERSION"
-          grep '"version"' tauri.conf.json
-          grep '"title"' tauri.conf.json
-          grep '^version' Cargo.toml
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      # package.json is the one version source: tauri.conf.json points at it
+      # and the UI reads it. a v1.2.3 tag overwrites it for the build.
+      - name: Set version
+        working-directory: dashboard
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+          fi
+          VERSION=$(node -p "require('./package.json').version")
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # the release window title shows the version
+          sed -i.bak "s/\"title\": \"PumpDash\"/\"title\": \"PumpDash $VERSION\"/" src-tauri/tauri.conf.json && rm -f src-tauri/tauri.conf.json.bak
+          echo "Version $VERSION"
+          grep '"title"' src-tauri/tauri.conf.json
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: dashboard/src-tauri -> target
+
       - name: Download backend binary
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: ${{ matrix.backend_artifact }}
           path: dashboard/src-tauri/binaries
@@ -117,11 +194,11 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: dashboard
-        run: npm install --include=dev
+        run: npm ci
 
       - name: Build Tauri app
         working-directory: dashboard
-        run: npx tauri build --target ${{ matrix.target }}
+        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
         env:
           TAURI_SIGNING_PRIVATE_KEY: ''
 
@@ -133,17 +210,19 @@ jobs:
 
       - name: Upload macOS installer
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: PumpDash-macOS-Installer
           path: dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/macos/PumpDash-${{ env.VERSION }}-macOS.zip
+          if-no-files-found: error
 
       - name: Upload Windows installer
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: PumpDash-Windows-Installer
           path: dashboard/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
+          if-no-files-found: error
 
   release:
     needs: build-tauri
@@ -152,31 +231,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download macOS installer
-        uses: actions/download-artifact@v7
+      - name: Download installers
+        uses: actions/download-artifact@v8
         with:
-          name: PumpDash-macOS-Installer
+          pattern: PumpDash-*-Installer
           path: release
+          merge-multiple: true
 
-      - name: Download Windows installer
-        uses: actions/download-artifact@v7
-        with:
-          name: PumpDash-Windows-Installer
-          path: release
-
-      - name: Delete existing release if re-tagging
-        shell: bash
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          # delete old release so assets get replaced cleanly
-          gh release delete "$TAG" --yes --cleanup-tag=false 2>/dev/null || true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+      # re-running a tag updates its existing release and replaces same-named files
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           files: release/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

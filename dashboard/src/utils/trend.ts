@@ -1,17 +1,15 @@
 import type { GlucoseReading } from '../types/glucose';
 
 /**
- * Trend arrow computed from our own reading history — one pipeline for every
- * source (Dexcom, pump CGM, demo) instead of trusting each source's arrow,
- * so the arrow, the word next to it, and the summary sentence always agree.
+ * Trend arrow computed from our own reading history: one pipeline for every
+ * source (Dexcom, pump CGM, demo) instead of trusting each source's arrow, so
+ * the arrow, the word next to it, and the summary sentence always agree.
  *
- * Method follows what commercial CGMs and the DIY apps converged on:
- * - velocity in mg/dL/min from 3-reading moving averages at both ends of a
- *   ~15 minute window (xDrip style), so one noisy reading can't flip the arrow
- * - Dexcom's boundaries and vocabulary: +/-1, +/-2, +/-3 mg/dL/min
- * - slight hysteresis: a new level must appear on 2 consecutive readings
- *   before the displayed arrow switches, no flapping at the edges
- * - too little data shows "?" rather than a fake steady arrow
+ * The rate is mostly the newest step (the same pair of readings the +/- delta
+ * beside the arrow comes from), blended with a straight-line fit over the
+ * last 15 minutes so one wobble doesn't swing it. Dexcom's boundaries and
+ * vocabulary map the rate to an arrow: +/-1, +/-2, +/-3 mg/dL per minute.
+ * The arrow never points against a delta that is bigger than sensor noise.
  */
 
 /** sign = direction, magnitude = tier (1 slight, 2 single, 3 double) */
@@ -19,7 +17,7 @@ export type TrendLevel = -3 | -2 | -1 | 0 | 1 | 2 | 3;
 
 export interface ComputedTrend {
   level: TrendLevel;
-  /** smoothed rate, mg/dL per minute */
+  /** blended rate, mg/dL per minute */
   velocity: number;
   arrow: string;
   description: string;
@@ -37,9 +35,12 @@ const DESCRIPTIONS: Record<TrendLevel, string> = {
   [-1]: 'Falling slightly', [-2]: 'Falling', [-3]: 'Falling quickly',
 };
 
-const SMOOTH_N = 3;                    // readings per moving-average endpoint
-const WINDOW_MS = 25 * 60 * 1000;      // how far back the slope may look
-const MIN_SPAN_MS = 8 * 60 * 1000;     // averaged endpoints closer than this can't give a stable slope
+const STEP_WEIGHT = 0.75;                 // share of the newest step in the rate
+const MAX_STEP_MS = 15 * 60 * 1000;       // a step across a longer gap says little about now
+const FIT_WINDOW_MS = 15 * 60 * 1000;     // the fit's look-back, as on Dexcom's own arrow
+const MIN_FIT_READINGS = 3;
+const MIN_FIT_SPAN_MS = 8 * 60 * 1000;
+const NOISE_MG = 3;                       // a step this small is within sensor noise
 
 /** Dexcom boundaries: 1 / 2 / 3 mg/dL per minute */
 function levelFor(v: number): TrendLevel {
@@ -52,82 +53,68 @@ function levelFor(v: number): TrendLevel {
   return 0;
 }
 
-/** mean value and mean timestamp of a run of readings */
-function centroid(rs: GlucoseReading[]): { value: number; time: number } {
-  let v = 0, t = 0;
-  for (const r of rs) { v += r.value; t += r.timestamp.getTime(); }
-  return { value: v / rs.length, time: t / rs.length };
-}
-
-/** raw smoothed velocity, or null when readings are too sparse */
-function rawVelocity(history: GlucoseReading[], current: GlucoseReading): number | null {
+/** the newest reading strictly older than `current`: the other half of the shown delta */
+export function previousReading(history: readonly GlucoseReading[], current: GlucoseReading): GlucoseReading | null {
   const now = current.timestamp.getTime();
-  const recent = history
-    .filter(r => now - r.timestamp.getTime() <= WINDOW_MS && r.timestamp.getTime() <= now);
-  if (!recent.some(r => r.timestamp.getTime() === now)) recent.push(current);
-  recent.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
-
-  // need enough points that the two averaged endpoints don't share readings
-  if (recent.length < SMOOTH_N + 2) return null;
-
-  const head = centroid(recent.slice(-SMOOTH_N));               // newest 3
-  const tail = centroid(recent.slice(0, SMOOTH_N));             // oldest 3 in window
-  const spanMs = head.time - tail.time;
-  if (spanMs < MIN_SPAN_MS) return null;
-
-  return (head.value - tail.value) / (spanMs / 60000);
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].timestamp.getTime() < now) return history[i];
+  }
+  return null;
 }
 
-// hysteresis state, keyed by reading timestamp so React re-renders and
-// multiple callers per reading never advance the streak twice
-let lastTs = 0;
-let displayed: TrendLevel | null = null;
-let candidate: TrendLevel | null = null;
-let streak = 0;
-let cached: ComputedTrend | null = null;
+/** least-squares slope in mg/dL per minute; null when too few or too bunched */
+function fitSlope(rs: readonly GlucoseReading[]): number | null {
+  if (rs.length < MIN_FIT_READINGS) return null;
+  const times = rs.map(r => r.timestamp.getTime() / 60000);
+  if ((times[times.length - 1] - times[0]) * 60000 < MIN_FIT_SPAN_MS) return null;
+  const mt = times.reduce((a, b) => a + b, 0) / rs.length;
+  const mv = rs.reduce((a, r) => a + r.value, 0) / rs.length;
+  let num = 0, den = 0;
+  rs.forEach((r, i) => {
+    num += (times[i] - mt) * (r.value - mv);
+    den += (times[i] - mt) ** 2;
+  });
+  return den > 0 ? num / den : null;
+}
 
 /**
- * Trend for the current reading, or null when a slope can't be computed
- * (render "?" for that). Safe to call from several components: the result
- * is cached per reading timestamp.
+ * Trend for the current reading, or null when there is too little recent data
+ * for a rate (render "?" for that).
  */
 export function computeTrend(
-  history: GlucoseReading[],
+  history: readonly GlucoseReading[],
   current: GlucoseReading | null,
 ): ComputedTrend | null {
   if (!current) return null;
-  const ts = current.timestamp.getTime();
-  // Only short-circuit when we already have a computed trend for this reading.
-  // At startup the current reading can arrive before history has loaded; if we
-  // cached null then, keep retrying so the arrow appears as soon as history
-  // fills in instead of waiting for the next new reading.
-  if (ts === lastTs && cached !== null) return cached;
-  lastTs = ts;
+  const now = current.timestamp.getTime();
 
-  const velocity = rawVelocity(history, current);
-  if (velocity === null) {
-    // no slope: reset so the next real slope shows immediately
-    displayed = null; candidate = null; streak = 0;
-    cached = null;
-    return null;
+  const prev = previousReading(history, current);
+  const stepMs = prev ? now - prev.timestamp.getTime() : Infinity;
+  const delta = prev && stepMs <= MAX_STEP_MS ? current.value - prev.value : null;
+  const step = delta === null ? null : delta / (stepMs / 60000);
+
+  const recent = history.filter(r => {
+    const t = r.timestamp.getTime();
+    return t < now && now - t <= FIT_WINDOW_MS;
+  });
+  const fit = fitSlope([...recent, current]);
+
+  let velocity: number;
+  if (step !== null && fit !== null) velocity = STEP_WEIGHT * step + (1 - STEP_WEIGHT) * fit;
+  else if (step !== null) velocity = step;
+  else if (fit !== null) velocity = fit;
+  else return null;
+  // an arrow pointing against the delta printed next to it reads as a bug,
+  // whatever the readings before it did
+  if (delta !== null && Math.abs(delta) >= NOISE_MG && Math.sign(velocity) === -Math.sign(delta)) {
+    velocity = 0;
   }
 
-  const raw = levelFor(velocity);
-  if (displayed === null) {
-    displayed = raw; // first computable slope shows immediately
-  } else if (raw !== displayed) {
-    if (candidate === raw) streak += 1;
-    else { candidate = raw; streak = 1; }
-    if (streak >= 2) { displayed = raw; candidate = null; streak = 0; }
-  } else {
-    candidate = null; streak = 0;
-  }
-
-  cached = {
-    level: displayed,
+  const level = levelFor(velocity);
+  return {
+    level,
     velocity: Math.round(velocity * 100) / 100,
-    arrow: ARROWS[displayed],
-    description: DESCRIPTIONS[displayed],
+    arrow: ARROWS[level],
+    description: DESCRIPTIONS[level],
   };
-  return cached;
 }

@@ -34,14 +34,14 @@ export function useSettings(pumpIntervalDays?: number) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') return parsed as StoredSettings;
       }
-    } catch {}
+    } catch { /* unreadable or corrupt: defaults */ }
     return {};
   });
 
   const update = useCallback((patch: Partial<Settings>) => {
     setStored(prev => {
       const next = { ...prev, ...patch };
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* not remembered */ }
       return next;
     });
   }, []);

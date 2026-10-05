@@ -1,23 +1,6 @@
-export type TrendDirection =
-  | 'DoubleUp'
-  | 'SingleUp'
-  | 'FortyFiveUp'
-  | 'Flat'
-  | 'FortyFiveDown'
-  | 'SingleDown'
-  | 'DoubleDown'
-  | 'NotComputable'
-  | 'RateOutOfRange'
-  | 'None';
-
 export interface GlucoseReading {
   value: number;           // mg/dL
-  mmolL: number;           // mmol/L
-  trend: TrendDirection;
-  trendArrow: string;      // Unicode arrow
-  trendDescription: string;
   timestamp: Date;
-  isStale: boolean;        // >10 min old
   source: GlucoseSource;   // which feed produced it; dexcom wins on collision
 }
 
@@ -43,14 +26,12 @@ export interface DexcomCredentials {
 }
 
 export interface BolusEvent {
-  type: 'standard' | 'automatic' | 'override';
   units: number;
-  carbs: number | null;
+  carbs: number | null;    // only the demo reports carbs per bolus
   timestamp: Date;
 }
 
 export interface ActiveExtendedBolus {
-  bolusid: number;
   units: number;
   timestamp: Date;
 }
@@ -76,12 +57,17 @@ export interface PumpStatus {
   lastSiteChange: Date | null;
   lastUploadTime: Date | null;
   activeExtendedBolus: ActiveExtendedBolus | null;
+  /** when the pump last reported (its newest iob snapshot); estimates run forward from here */
+  dataTime: Date | null;
+  /** iob was projected forward from dataTime, not read off the pump */
+  iobEstimated: boolean;
+  /** insulin remaining was projected forward from dataTime */
+  insulinEstimated: boolean;
   highThreshold?: number;  // pump-profile high glucose threshold (mg/dL)
   lowThreshold?: number;   // pump-profile low glucose threshold (mg/dL)
   siteChangeDays?: number; // pump-profile site-change reminder interval (days)
   userMode?: 'standard' | 'sleep' | 'exercise';  // absent = unknown
   controlIq?: 'on' | 'off' | 'suspended';        // absent = unknown
-  currentBasalRate?: number;  // commanded basal rate (u/h), 0 while suspended
   cgmSessionStart?: Date;     // newest cgm session start; absent = unknown/stopped
   chartEvents?: ChartEventMarker[];  // last-24h bolus/suspend/site markers
   basalSeries?: BasalPoint[];        // last-24h commanded basal rate points

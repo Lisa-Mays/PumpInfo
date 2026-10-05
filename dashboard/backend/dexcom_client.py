@@ -1,70 +1,52 @@
-"""
-dexcom glucose poller. wraps pydexcom with async polling + ws push.
-"""
+"""dexcom share poller: pydexcom on a worker thread, pushing updates through a callback."""
 
 import asyncio
+import functools
 import logging
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from pydexcom import Dexcom
-from pydexcom.errors import AccountError, SessionError, DexcomError, ArgumentError
+from pydexcom.const import Region
+from pydexcom.errors import AccountError, AccountErrorEnum, SessionError, DexcomError, ArgumentError
+
+from errors import AUTH_RETRY_DELAYS, AuthError
 
 log = logging.getLogger("pumpdash")
 
 POLL_INTERVAL = 60  # cgm updates every 5 min, 60s catches it fast
+REQUEST_TIMEOUT = 30  # seconds
 HISTORY_MINUTES = 1440  # 24h for avg bg / tir
 HISTORY_MAX_COUNT = 288  # 12 per hour * 24 hours
 
-TREND_ARROWS = {
-    "DoubleUp": "⇈",
-    "SingleUp": "↑",
-    "FortyFiveUp": "↗",
-    "Flat": "→",
-    "FortyFiveDown": "↘",
-    "SingleDown": "↓",
-    "DoubleDown": "⇊",
-    "NotComputable": "?",
-    "RateOutOfRange": "-",
-    "None": "-",
-}
+class _TimeoutDexcom(Dexcom):
+    """pydexcom sends every request, including the login inside its
+    constructor, without a timeout; a socket left hanging after sleep/resume
+    would stall the poller forever. this gives its session a default timeout
+    before the first request. relies on pydexcom 0.5's _get_session/_session,
+    which requirements.txt pins."""
 
-TREND_DESCRIPTIONS = {
-    "DoubleUp": "Rising quickly",
-    "SingleUp": "Rising",
-    "FortyFiveUp": "Rising slightly",
-    "Flat": "Steady",
-    "FortyFiveDown": "Falling slightly",
-    "SingleDown": "Falling",
-    "DoubleDown": "Falling quickly",
-    "NotComputable": "Unable to determine",
-    "RateOutOfRange": "Rate out of range",
-    "None": "None",
-}
+    def _get_session(self):
+        if not getattr(self._session, "_pumpdash_timeout", False):
+            self._session.request = functools.partial(self._session.request, timeout=REQUEST_TIMEOUT)
+            self._session._pumpdash_timeout = True
+        return super()._get_session()
 
 
-def reading_to_dict(reading) -> dict:
-    """pydexcom reading to dict."""
+def reading_to_dict(reading) -> Optional[dict]:
+    """pydexcom reading -> {value, timestamp}, the two fields the dashboard
+    uses (it computes its own trend). None when the reading has no usable
+    time: stamping it "now" would show a stale value as fresh."""
     if reading is None:
         return None
-
-    trend_dir = reading.trend_direction if hasattr(reading, "trend_direction") else "None"
-    ts = reading.datetime if hasattr(reading, "datetime") else datetime.now(timezone.utc)
-
+    ts = getattr(reading, "datetime", None)
+    if not isinstance(ts, datetime):
+        log.warning("[Dexcom] Dropping a reading with no timestamp")
+        return None
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
-
-    age_seconds = (datetime.now(timezone.utc) - ts).total_seconds()
-
-    return {
-        "value": reading.value,
-        "mmolL": round(reading.mmol_l, 1) if hasattr(reading, "mmol_l") else round(reading.value * 0.0555, 1),
-        "trend": trend_dir,
-        "trendArrow": TREND_ARROWS.get(trend_dir, "?"),
-        "trendDescription": TREND_DESCRIPTIONS.get(trend_dir, "Unknown"),
-        "timestamp": ts.isoformat(),
-        "isStale": age_seconds > 600,  # >10 min
-    }
+    # utc so readings sort and merge as strings across a dst change
+    return {"value": reading.value, "timestamp": ts.astimezone(timezone.utc).isoformat()}
 
 
 def merge_reading(history: list[dict], reading: Optional[dict]) -> tuple[list[dict], bool]:
@@ -110,29 +92,29 @@ class DexcomPoller:
         self._task: Optional[asyncio.Task] = None
         self._callback: Optional[Callable] = None
         self._poll_count = 0
+        # set when dexcom refuses the saved password mid-session. it is retried
+        # on AUTH_RETRY_DELAYS, then polling stops: dexcom locks the account
+        # after repeated failures, which also signs the user out of their app
+        self.auth_rejected = False
+        self._rejections = 0
 
     async def test_connection(self):
-        """test creds, raises on failure."""
-        loop = asyncio.get_event_loop()
+        """test creds, raises on failure (AuthError for rejected credentials)."""
         try:
-            self.dexcom = await loop.run_in_executor(None, self._create_dexcom)
+            self.dexcom = await asyncio.to_thread(self._create_dexcom)
         except AccountError as e:
-            msg = str(e).lower()
-            if "password" in msg or "invalid" in msg:
-                raise ConnectionError("Incorrect Dexcom username or password. Make sure this is the account of the person wearing the sensor, not a Follow/caregiver account.")
-            elif "not found" in msg or "account" in msg:
-                raise ConnectionError("Dexcom account not found. Check your username/email and make sure sharing is enabled in the Dexcom app.")
-            else:
-                raise ConnectionError(f"Dexcom login failed: {e}")
+            if e.enum == AccountErrorEnum.MAX_ATTEMPTS:
+                raise AuthError("Dexcom locked the account after too many sign-in attempts. Wait a while, then try again.")
+            raise AuthError("Incorrect Dexcom username or password. Make sure this is the account of the person wearing the sensor, not a Follow/caregiver account.")
         except ArgumentError as e:
-            raise ConnectionError(f"Invalid login details: {e}")
+            raise AuthError(f"Invalid login details: {e}")
         except DexcomError as e:
             raise ConnectionError(f"Dexcom service error: {e}. Try again in a moment.")
         except Exception as e:
             raise ConnectionError(f"Could not connect to Dexcom: {e}")
 
         try:
-            reading = await loop.run_in_executor(None, self.dexcom.get_current_glucose_reading)
+            reading = await asyncio.to_thread(self.dexcom.get_current_glucose_reading)
             self._current_reading = reading_to_dict(reading)
         except SessionError:
             raise ConnectionError("Connected to Dexcom but couldn't fetch data. Make sure sharing is enabled and the CGM is active.")
@@ -142,12 +124,10 @@ class DexcomPoller:
             self._current_reading = None
 
     def _create_dexcom(self) -> Dexcom:
-        from pydexcom.const import Region
-        region_map = {"us": Region.US, "ous": Region.OUS, "jp": Region.JP}
-        return Dexcom(username=self.username, password=self.password, region=region_map.get(self.region, Region.US))
+        region = {"us": Region.US, "ous": Region.OUS, "jp": Region.JP}.get(self.region, Region.US)
+        return _TimeoutDexcom(username=self.username, password=self.password, region=region)
 
     def start(self, callback: Optional[Callable] = None):
-        """start async polling loop."""
         self._callback = callback
         self._running = True
         self._task = asyncio.ensure_future(self._poll_loop())
@@ -158,23 +138,15 @@ class DexcomPoller:
             self._task.cancel()
             self._task = None
 
-    def _merge_current_into_history(self, reading: Optional[dict]) -> bool:
-        """upsert the latest reading into the history buffer so the chart never
-        trails the big number. the 10-min bulk refetch is only a backfill pass;
-        this is what keeps the tail of the series live."""
-        self._history, changed = merge_reading(self._history, reading)
-        return changed
-
     async def _poll_loop(self):
-        """main polling loop."""
-        loop = asyncio.get_event_loop()
-
         while self._running:
             try:
                 if not self.dexcom:
-                    self.dexcom = await loop.run_in_executor(None, self._create_dexcom)
+                    self.dexcom = await asyncio.to_thread(self._create_dexcom)
+                    self.auth_rejected = False
+                    self._rejections = 0
 
-                reading = await loop.run_in_executor(None, self.dexcom.get_current_glucose_reading)
+                reading = await asyncio.to_thread(self.dexcom.get_current_glucose_reading)
                 new_reading = reading_to_dict(reading)
 
                 changed = (
@@ -186,26 +158,25 @@ class DexcomPoller:
 
                 self._current_reading = new_reading
 
-                # history is heavier, refetch it every 10th poll (~10 min) as a
-                # backfill/reconcile pass. between refetches the current reading
-                # is merged in below, so the series tail stays current.
+                # history is heavier: refetch it every 10th poll (~10 min) as a backfill pass
                 self._poll_count += 1
                 history_changed = False
 
                 if self._poll_count % 10 == 1:
                     try:
-                        readings = await loop.run_in_executor(
-                            None,
-                            lambda: self.dexcom.get_glucose_readings(HISTORY_MINUTES, HISTORY_MAX_COUNT),
+                        readings = await asyncio.to_thread(
+                            self.dexcom.get_glucose_readings, HISTORY_MINUTES, HISTORY_MAX_COUNT
                         )
-                        self._history = [reading_to_dict(r) for r in readings if r]
-                        self._history.sort(key=lambda r: r["timestamp"] if r else "")
+                        self._history = sorted(
+                            (d for d in map(reading_to_dict, readings) if d), key=lambda r: r["timestamp"]
+                        )
                         history_changed = True
                     except Exception as e:
                         log.warning(f"[Dexcom] History fetch error: {e}")
 
-                if self._merge_current_into_history(new_reading):
-                    history_changed = True
+                # merge every new reading so the chart's tail stays level with the big number
+                self._history, merged = merge_reading(self._history, new_reading)
+                history_changed = history_changed or merged
 
                 # push when either half moved, not just the current reading, so
                 # a refreshed history isn't held back by an unchanged value
@@ -213,14 +184,22 @@ class DexcomPoller:
                     state = self.get_current_state()
                     await self._callback({"type": "glucose_update", "data": state})
 
-            except (SessionError, AccountError) as e:
-                log.warning(f"[Dexcom] Poll auth error, recreating client: {e}")
+            except AccountError as e:
+                self.dexcom = None
+                self.auth_rejected = True
+                if self._rejections >= len(AUTH_RETRY_DELAYS):
+                    self._running = False
+                    log.error(f"[Dexcom] Sign-in rejected ({e}); stopped until signed in again")
+                    return
+                delay = AUTH_RETRY_DELAYS[self._rejections]
+                self._rejections += 1
+                log.warning(f"[Dexcom] Sign-in rejected ({e}); trying once more in {delay // 60} min")
+                await asyncio.sleep(delay - POLL_INTERVAL)
+            except SessionError as e:
+                log.warning(f"[Dexcom] Session expired, signing in again: {e}")
                 self.dexcom = None
             except Exception as e:
                 log.warning(f"[Dexcom] Poll error: {e}")
-                # some auth failures surface as generic exceptions, match by message
-                if "session" in str(e).lower() or "auth" in str(e).lower():
-                    self.dexcom = None
 
             await asyncio.sleep(POLL_INTERVAL)
 

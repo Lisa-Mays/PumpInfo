@@ -49,6 +49,7 @@ dashboard/backend/__pycache__/
 dashboard/backend/build/
 dashboard/backend/dist/
 dashboard/backend/*.spec
+!dashboard/backend/pumpdash-backend.spec
 dashboard/backend/data/credentials.json
 dashboard/backend/data/tandem_upload_log.jsonl
 dashboard/backend/data/tandem_pattern.json

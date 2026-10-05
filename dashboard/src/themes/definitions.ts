@@ -3,8 +3,6 @@ export type ThemeId = 'midnight' | 'oled' | 'light' | 'slate' | 'glass' | 'retro
 export interface ThemeDefinition {
   id: ThemeId;
   name: string;
-  /** true when the theme reads as dark (drives chart cursor/active-dot contrast) */
-  dark: boolean;
   vars: Record<string, string>;
   chartGlow: boolean;
   dotStyle: 'circle' | 'diamond';
@@ -32,8 +30,6 @@ const DARK_SEMANTIC = {
   '--glucose-urgent-high': '#f97316',
   '--glucose-low': '#ef4444',
   '--glucose-urgent-low': '#dc2626',
-  // legacy alias still referenced as a generic "danger" red in a few places
-  '--glucose-urgent': '#ef4444',
   '--status-ok': '#22c55e',
   '--status-warn': '#f59e0b',
   '--status-danger': '#ef4444',
@@ -49,7 +45,7 @@ const BASE_FONTS = {
 
 export const THEMES: Record<ThemeId, ThemeDefinition> = {
   midnight: {
-    id: 'midnight', name: 'Midnight', dark: true,
+    id: 'midnight', name: 'Midnight',
     vars: { ...DARK_SEMANTIC, ...BASE_FONTS,
       '--bg-primary': '#0f172a',
       '--bg-secondary': 'rgba(255,255,255,0.04)',
@@ -59,7 +55,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
       '--border': 'rgba(255,255,255,0.09)',
       '--border-strong': 'rgba(255,255,255,0.16)',
       '--text-primary': '#f1f5f9', '--text-secondary': '#94a3b8', '--text-muted': '#64748b',
-      '--accent': '#6366f1', '--accent-hover': '#818cf8', '--accent-contrast': '#ffffff',
+      '--accent': '#6366f1', '--accent-contrast': '#ffffff',
       '--pill-bg': 'rgba(255,255,255,0.04)', '--pill-border': 'rgba(255,255,255,0.09)',
       '--pill-accent-bg': 'rgba(99,102,241,0.14)', '--pill-accent-border': 'rgba(99,102,241,0.32)',
       '--pill-accent-text': '#a5b4fc',
@@ -73,7 +69,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
   },
 
   oled: {
-    id: 'oled', name: 'OLED', dark: true,
+    id: 'oled', name: 'OLED',
     vars: { ...DARK_SEMANTIC, ...BASE_FONTS,
       '--bg-primary': '#000000',
       '--bg-secondary': '#050505',
@@ -83,7 +79,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
       '--border': '#1c1c1f',
       '--border-strong': '#2c2c30',
       '--text-primary': '#e7e9ee', '--text-secondary': '#8b919e', '--text-muted': '#565b66',
-      '--accent': '#38bdf8', '--accent-hover': '#7dd3fc', '--accent-contrast': '#062033',
+      '--accent': '#38bdf8', '--accent-contrast': '#062033',
       '--pill-bg': '#0a0a0c', '--pill-border': '#1c1c1f',
       '--pill-accent-bg': 'rgba(56,189,248,0.10)', '--pill-accent-border': 'rgba(56,189,248,0.28)',
       '--pill-accent-text': '#7dd3fc',
@@ -97,7 +93,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
   },
 
   light: {
-    id: 'light', name: 'Light', dark: false,
+    id: 'light', name: 'Light',
     vars: { ...BASE_FONTS,
       // darker semantic values for contrast on white (AA at these sizes)
       '--glucose-in-range': '#16a34a',
@@ -105,7 +101,6 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
       '--glucose-urgent-high': '#ea580c',
       '--glucose-low': '#dc2626',
       '--glucose-urgent-low': '#b91c1c',
-      '--glucose-urgent': '#dc2626',
       '--status-ok': '#16a34a',
       '--status-warn': '#d97706',
       '--status-danger': '#dc2626',
@@ -120,7 +115,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
       '--border': '#e2e7f0',
       '--border-strong': '#c9d2e0',
       '--text-primary': '#0f172a', '--text-secondary': '#475569', '--text-muted': '#8494ab',
-      '--accent': '#4f46e5', '--accent-hover': '#6366f1', '--accent-contrast': '#ffffff',
+      '--accent': '#4f46e5', '--accent-contrast': '#ffffff',
       '--pill-bg': '#f8fafc', '--pill-border': '#e2e7f0',
       '--pill-accent-bg': 'rgba(79,70,229,0.07)', '--pill-accent-border': 'rgba(79,70,229,0.25)',
       '--pill-accent-text': '#4f46e5',
@@ -134,7 +129,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
   },
 
   slate: {
-    id: 'slate', name: 'Slate', dark: true,
+    id: 'slate', name: 'Slate',
     vars: { ...DARK_SEMANTIC, ...BASE_FONTS,
       '--bg-primary': '#1b1e24',
       '--bg-secondary': 'rgba(255,255,255,0.035)',
@@ -144,7 +139,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
       '--border': 'rgba(255,255,255,0.08)',
       '--border-strong': 'rgba(255,255,255,0.15)',
       '--text-primary': '#e8eaed', '--text-secondary': '#9aa3af', '--text-muted': '#666e79',
-      '--accent': '#8fa8c7', '--accent-hover': '#aec2da', '--accent-contrast': '#151a22',
+      '--accent': '#8fa8c7', '--accent-contrast': '#151a22',
       '--pill-bg': 'rgba(255,255,255,0.035)', '--pill-border': 'rgba(255,255,255,0.08)',
       '--pill-accent-bg': 'rgba(143,168,199,0.12)', '--pill-accent-border': 'rgba(143,168,199,0.3)',
       '--pill-accent-text': '#aec2da',
@@ -158,7 +153,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
   },
 
   glass: {
-    id: 'glass', name: 'Glass', dark: true,
+    id: 'glass', name: 'Glass',
     vars: { ...DARK_SEMANTIC, ...BASE_FONTS,
       '--bg-primary': '#0b1120',
       '--bg-secondary': 'rgba(255,255,255,0.055)',
@@ -168,7 +163,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
       '--border': 'rgba(255,255,255,0.12)',
       '--border-strong': 'rgba(255,255,255,0.22)',
       '--text-primary': '#f1f5f9', '--text-secondary': '#9fb0c8', '--text-muted': '#6b7a93',
-      '--accent': '#818cf8', '--accent-hover': '#a5b4fc', '--accent-contrast': '#10142e',
+      '--accent': '#818cf8', '--accent-contrast': '#10142e',
       '--pill-bg': 'rgba(255,255,255,0.06)', '--pill-border': 'rgba(255,255,255,0.12)',
       '--pill-accent-bg': 'rgba(129,140,248,0.16)', '--pill-accent-border': 'rgba(129,140,248,0.38)',
       '--pill-accent-text': '#c7d2fe',
@@ -182,14 +177,13 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
   },
 
   retro: {
-    id: 'retro', name: 'Retro Terminal', dark: true,
+    id: 'retro', name: 'Retro Terminal',
     vars: {
       '--glucose-in-range': '#33ff33',
       '--glucose-high': '#ffb300',
       '--glucose-urgent-high': '#ff8800',
       '--glucose-low': '#ff4444',
       '--glucose-urgent-low': '#ff2222',
-      '--glucose-urgent': '#ff4444',
       '--status-ok': '#33ff33',
       '--status-warn': '#ffb300',
       '--status-danger': '#ff4444',
@@ -204,7 +198,7 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
       '--border': '#1a3a1a',
       '--border-strong': '#2a5a2a',
       '--text-primary': '#33ff33', '--text-secondary': '#1a8b1a', '--text-muted': '#146214',
-      '--accent': '#33ff33', '--accent-hover': '#66ff66', '--accent-contrast': '#04140a',
+      '--accent': '#33ff33', '--accent-contrast': '#04140a',
       '--pill-bg': 'transparent', '--pill-border': '#1a3a1a',
       '--pill-accent-bg': 'rgba(51,255,51,0.06)', '--pill-accent-border': '#2a5a2a',
       '--pill-accent-text': '#33ff33',
@@ -222,11 +216,3 @@ export const THEMES: Record<ThemeId, ThemeDefinition> = {
 
 export const THEME_ORDER: ThemeId[] = ['midnight', 'oled', 'light', 'slate', 'glass', 'retro'];
 export const DEFAULT_THEME: ThemeId = 'midnight';
-
-/** saved ids from the 1.x theme lineup map to their closest successor */
-export const LEGACY_THEME_MAP: Record<string, ThemeId> = {
-  neon: 'oled',
-  cyberpunk: 'slate',
-  // old "glass" was the navy default; its successor is midnight
-  glass: 'midnight',
-};

@@ -6,7 +6,8 @@ snaps back to ground truth when real data arrives.
 """
 
 import math
-from datetime import datetime
+from datetime import datetime, timezone
+from typing import Optional
 
 
 DIA_MINUTES = 300.0
@@ -29,79 +30,105 @@ def percent_effect_remaining(time_min, action_duration=DIA_MINUTES, peak_activit
                                - time_min / tau - 1) * math.exp(-time_min / tau) + 1)
 
 
-def _calculate_bolus_iob(recent_boluses: list, at_time: datetime) -> float:
-    """iob from boluses, decay each individually from delivery time."""
+def _calculate_bolus_iob(boluses: list, at_time: datetime) -> float:
+    """iob from boluses, each decayed individually from its delivery time."""
     total_iob = 0.0
-    for bolus in recent_boluses:
-        ts_str = bolus.get("timestamp")
-        units = bolus.get("units", 0)
-        if not ts_str or units <= 0:
+    for bolus in boluses:
+        delivered_at = _parse(bolus.get("timestamp"))
+        units = bolus.get("units") or 0
+        if delivered_at is None or units <= 0:
             continue
-        try:
-            delivered_at = datetime.fromisoformat(ts_str)
-            age_minutes = (at_time - delivered_at).total_seconds() / 60
-            if age_minutes < 0:
-                age_minutes = 0
-            remaining = units * percent_effect_remaining(age_minutes)
-            total_iob += remaining
-        except (ValueError, TypeError):
-            continue
+        age_minutes = max(0.0, (at_time - delivered_at).total_seconds() / 60)
+        total_iob += units * percent_effect_remaining(age_minutes)
     return total_iob
 
 
-def estimate_pump_state(pump_state: dict) -> dict:
-    """project pump state forward to now. returns new dict."""
+def _parse(ts: Optional[str]) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(ts) if ts else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _after_snapshot(bolus: dict, last_ts: datetime) -> bool:
+    """true when the pump's iob snapshot does not include this bolus yet.
+    extraction marks it by log order; states without the mark fall back to
+    comparing times."""
+    flag = bolus.get("afterSnapshot")
+    if flag is not None:
+        return bool(flag)
+    if bolus.get("type") == "extended":
+        return False
+    delivered_at = _parse(bolus.get("timestamp"))
+    return delivered_at is not None and delivered_at > last_ts
+
+
+def _pump_now(last_ts: Optional[datetime], last_utc: Optional[datetime], now: datetime) -> datetime:
+    """the current time on the pump's own clock, which every pump timestamp
+    uses. lastEventUtc (tandem's utc time for the newest snapshot) maps the
+    pump clock onto real time, so a pump clock that runs off or missed a dst
+    change doesn't skew elapsed times; without it, the pc's local time."""
+    if last_ts is not None and last_utc is not None and last_utc.tzinfo is not None:
+        return last_ts + (now.astimezone(timezone.utc) - last_utc)
+    return now.astimezone().replace(tzinfo=None)
+
+
+def estimate_pump_state(pump_state: dict, now: Optional[datetime] = None) -> dict:
+    """project a raw pump state forward to now (a naive `now` is pc-local).
+    returns a new dict. always pass the raw extracted state: estimating an
+    estimate would decay it twice.
+    """
     if not pump_state:
         return pump_state
 
     result = dict(pump_state)
+    # lastEventTimestamp is the newest daily-basal event (81), which is also
+    # when the pump last reported its own iob
+    last_ts = _parse(pump_state.get("lastEventTimestamp"))
+    last_utc = _parse(pump_state.get("lastEventUtc"))
+    pump_now = _pump_now(last_ts, last_utc, now or datetime.now(timezone.utc))
 
-    last_ts_str = pump_state.get("lastEventTimestamp")
-    if not last_ts_str:
+    # carbs-today is bucketed by pump-local date at extraction; re-pick the
+    # day here so the total resets at midnight without waiting for an upload
+    carbs_by_day = pump_state.get("carbsByDay")
+    if carbs_by_day is not None:
+        result["dailyCarbs"] = carbs_by_day.get(pump_now.strftime("%Y-%m-%d"), 0)
+
+    if last_ts is None:
         return result
+    # a pump clock ahead of the pc, with no utc time to correct it, would make this negative
+    elapsed_minutes = max(0.0, (pump_now - last_ts).total_seconds() / 60)
 
-    try:
-        last_ts = datetime.fromisoformat(last_ts_str)
-        now = datetime.now()
-        elapsed_minutes = (now - last_ts).total_seconds() / 60
-    except (ValueError, TypeError):
-        return result
-
-    if elapsed_minutes < 1:
-        return result
-
-    # --- Estimate IOB ---
     pump_iob = pump_state.get("iob")
-    recent_boluses = pump_state.get("recentBoluses", [])
+    recent_boluses = pump_state.get("recentBoluses") or []
     active_ext = pump_state.get("activeExtendedBolus")
 
     # ignore stale extended boluses (missing timestamp or older than 8h);
     # a real extended bolus would have completed long before that
     if active_ext:
-        ext_ts = active_ext.get("timestamp")
-        ext_age_minutes = None
-        if ext_ts:
-            try:
-                ext_age_minutes = (now - datetime.fromisoformat(ext_ts)).total_seconds() / 60
-            except (ValueError, TypeError):
-                ext_age_minutes = None
-        if ext_age_minutes is None or ext_age_minutes > 8 * 60:
+        ext_ts = _parse(active_ext.get("timestamp"))
+        if ext_ts is None or (pump_now - ext_ts).total_seconds() / 60 > 8 * 60:
             active_ext = None
 
-    if pump_iob is not None and pump_iob > 0:
+    # the pump logs iob only with event 81 (about every 10 min) but uploads
+    # hourly, so a bolus delivered after the last 81 is not in pump_iob yet
+    after = [b for b in recent_boluses if _after_snapshot(b, last_ts)]
+    before = [b for b in recent_boluses if not _after_snapshot(b, last_ts)]
+
+    if pump_iob is not None:
         # the pump's iob includes insulin from control-iq elevated basal, not
         # just boluses. split it: the bolus part decays on the curve, the
         # remainder is basal-driven and control-iq actively maintains it, so
         # hold it flat while basal is running. decaying the whole number at
         # the tail speed of an old bolus collapses iob to near zero while the
         # pump itself reports it rising.
-        bolus_iob_at_data = _calculate_bolus_iob(recent_boluses, last_ts) if recent_boluses else 0.0
-        bolus_iob_now = _calculate_bolus_iob(recent_boluses, now) if recent_boluses else 0.0
+        bolus_iob_at_data = _calculate_bolus_iob(before, last_ts)
+        bolus_iob_now = _calculate_bolus_iob(before, pump_now)
 
         basal_component = max(0.0, pump_iob - bolus_iob_at_data)
-        if bolus_iob_at_data > pump_iob > 0:
-            # model overestimates the bolus part vs the pump's number; scale
-            # the projection down so we never exceed what the pump reported
+        if bolus_iob_at_data > pump_iob:
+            # the curve gives more bolus iob than the pump reported; scale the
+            # projection down so it never exceeds the pump's own number
             bolus_iob_now *= pump_iob / bolus_iob_at_data
 
         # while suspended (commanded rate 0) nothing replenishes basal iob,
@@ -109,16 +136,15 @@ def estimate_pump_state(pump_state: dict) -> dict:
         if pump_state.get("currentBasalRate") == 0.0:
             basal_component *= percent_effect_remaining(elapsed_minutes)
 
-        estimated_iob = basal_component + bolus_iob_now
+        estimated_iob = basal_component + bolus_iob_now + _calculate_bolus_iob(after, pump_now)
 
-        # Active extended bolus: add the full amount (being delivered now)
+        # active extended bolus: add the full amount (being delivered now)
         if active_ext:
             estimated_iob += active_ext.get("units", 0)
 
-        result["iob"] = round(max(0, estimated_iob), 2)
+        result["iob"] = round(max(0.0, estimated_iob), 2)
         result["iobEstimated"] = True
 
-    # --- Estimate insulin remaining ---
     remaining = pump_state.get("insulinRemaining")
     # currentBasalRate (control-iq commanded rate, event 279, 0.0 while
     # suspended) beats lastBasalRate from the daily-basal event when present
@@ -129,10 +155,8 @@ def estimate_pump_state(pump_state: dict) -> dict:
     if remaining is not None and basal_rate is not None and basal_rate > 0:
         basal_used = basal_rate * (elapsed_minutes / 60)
         ext_used = active_ext.get("units", 0) if active_ext else 0
-        estimated_remaining = round(max(0, remaining - basal_used - ext_used), 1)
-        result["insulinRemaining"] = estimated_remaining
+        result["insulinRemaining"] = round(max(0.0, remaining - basal_used - ext_used), 1)
         result["insulinRemainingEstimated"] = True
 
     result["dataAgeMinutes"] = round(elapsed_minutes, 1)
-
     return result

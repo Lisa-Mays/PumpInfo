@@ -51,14 +51,15 @@ Download the latest version from the [Releases page](https://github.com/Lisa-May
 2. If SmartScreen warns, select **More info** then **Run anyway**
 3. Follow the installer
 
-### macOS (Apple Silicon)
+### macOS (Apple Silicon, macOS 13.3 or later)
 
-PumpDash isn't signed with an Apple Developer certificate, so macOS will warn on first launch:
+PumpDash isn't signed with an Apple Developer certificate, so macOS blocks it on first launch:
 
-1. Unzip, then **right-click** `PumpDash.app` and select **Open**
-2. Select **Open** again on the warning
+1. Unzip, move `PumpDash.app` to Applications, and open it. When macOS says it can't verify the app, select **Done**
+2. Open **System Settings > Privacy & Security**, scroll down, and select **Open Anyway** next to PumpDash
+3. Select **Open** on the next prompt
 
-If macOS keeps quarantining it: `xattr -cr ~/Downloads/PumpDash.app`
+If macOS keeps quarantining it: `xattr -cr /Applications/PumpDash.app`
 
 On first launch, a setup wizard walks you through connecting your accounts. Credentials are verified as you go and stored in the operating system's secure credential storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), never in plaintext files, and you stay signed in between launches.
 
@@ -74,23 +75,36 @@ On first launch, a setup wizard walks you through connecting your accounts. Cred
 
 ## Building From Source
 
-Requires Python 3.13+, Node.js 22+, and Rust.
+Requires Python 3.14, Node.js 22+, and Rust 1.90+.
 
 ```bash
 # setup
 cd dashboard
-npm install
-cd backend && python3.13 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt pyinstaller
+npm ci
+cd backend
+python3.14 -m venv venv && source venv/bin/activate
+pip install --require-hashes -r requirements.lock
 
 # build the app (from dashboard/)
-source backend/venv/bin/activate
+cd ..
 npm run build:sidecar
-cp backend/dist/pumpdash-backend src-tauri/binaries/pumpdash-backend-$(rustc -vV | grep host | cut -d' ' -f2)
-npx tauri build
+cp backend/dist/pumpdash-backend src-tauri/binaries/pumpdash-backend-$(rustc --print host-tuple)
+npx tauri build --bundles app        # Windows: --bundles nsis
 
 # or run the backend alone, with simulated data
-PUMPDASH_DEMO=1 python3 -m uvicorn server:app --host 127.0.0.1 --port 8765
+cd backend && PUMPDASH_DEMO=1 python server.py
+```
+
+The app starts the backend with a random per-launch token (`PUMPDASH_TOKEN`) that every request to it must carry, so other users of the computer, and programs that can only send it requests, can't read the data or change the accounts. A backend started by hand without that variable asks for no token, which is what `npm run dev` in a browser expects. Started by the app, the backend also exits when the app does, even if the app crashes.
+
+Tests: `npm test` in `dashboard/`, and `pip install -r requirements-dev.txt && python -m pytest` in `dashboard/backend/`.
+
+The app version comes from `dashboard/package.json`. Release builds set it from the git tag.
+
+`requirements.lock` pins every package bundled into the backend. After changing `requirements.txt` or `requirements-build.txt`, regenerate it with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv pip compile requirements-build.txt --universal --python-version 3.14 --generate-hashes --no-header -o requirements.lock
 ```
 
 ---

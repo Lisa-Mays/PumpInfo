@@ -1,7 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Fira+Code:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
-
-* { margin: 0; padding: 0; box-sizing: border-box; }
 
 :root {
   /* structural tokens shared by every theme */
@@ -77,14 +74,19 @@ body[data-theme="retro"] .glow-text {
 }
 .wizard-step-in { animation: wizard-step-in 0.25s ease both; }
 
-/* narrow-window degradation: shed the least-critical status text first */
-@media (max-width: 980px) {
+/* narrow-window degradation: shed the least-critical status text first.
+   the bottom bar needs about 1150px with everything shown, 1000px without
+   "charged" (retro's monospace font is the widest) */
+@media (max-width: 1200px) {
   .hide-narrow { display: none; }
 }
-@media (max-width: 860px) {
+@media (max-width: 1040px) {
   .hide-very-narrow { display: none; }
 }
 
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-track { background: var(--bg-primary); }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+/* glance mode exit button: inline opacity fades it when idle; hover brings it back */
+.glance-exit:hover { opacity: 1 !important; }
