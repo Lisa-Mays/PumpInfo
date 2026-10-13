@@ -273,3 +273,30 @@ def test_backend_started_by_the_app_exits_cleanly(tmp_path, how):
         if not proc.stdin.closed:
             proc.stdin.close()
         proc.stderr.close()
+
+
+def test_poller_starts_after_the_first_fetch(monkeypatch):
+    """so its first check can reuse that fetch instead of repeating it"""
+    import asyncio
+
+    order = []
+
+    class Poller:
+        def start(self):
+            order.append("poller")
+
+        def stop(self):
+            pass
+
+    class Pump:
+        async def get_latest_state(self):
+            order.append("fetch")
+            return None
+
+        def create_poller(self, broadcast_fn):
+            return Poller()
+
+    monkeypatch.setattr(server, "pump", None)
+    monkeypatch.setattr(server, "pump_poller", None)
+    asyncio.run(server._activate_pump(Pump()))
+    assert order == ["fetch", "poller"]

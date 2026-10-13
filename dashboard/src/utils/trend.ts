@@ -1,4 +1,5 @@
 import type { GlucoseReading } from '../types/glucose';
+import { SAME_SAMPLE_MS } from './glucose';
 
 /**
  * Trend arrow computed from our own reading history: one pipeline for every
@@ -53,13 +54,16 @@ function levelFor(v: number): TrendLevel {
   return 0;
 }
 
-/** the newest reading strictly older than `current`: the other half of the shown delta */
+/** readings before `current`, oldest first, leaving out the other feed's copy
+ *  of the same sample (a stale Dexcom reading just behind a pump relay) */
+function before(history: readonly GlucoseReading[], current: GlucoseReading): GlucoseReading[] {
+  const cutoff = current.timestamp.getTime() - SAME_SAMPLE_MS;
+  return history.filter(r => r.timestamp.getTime() < cutoff);
+}
+
+/** the newest earlier sample: the other half of the shown delta */
 export function previousReading(history: readonly GlucoseReading[], current: GlucoseReading): GlucoseReading | null {
-  const now = current.timestamp.getTime();
-  for (let i = history.length - 1; i >= 0; i--) {
-    if (history[i].timestamp.getTime() < now) return history[i];
-  }
-  return null;
+  return before(history, current).at(-1) ?? null;
 }
 
 /** least-squares slope in mg/dL per minute; null when too few or too bunched */
@@ -88,25 +92,19 @@ export function computeTrend(
   if (!current) return null;
   const now = current.timestamp.getTime();
 
-  const prev = previousReading(history, current);
-  const stepMs = prev ? now - prev.timestamp.getTime() : Infinity;
-  const delta = prev && stepMs <= MAX_STEP_MS ? current.value - prev.value : null;
-  const step = delta === null ? null : delta / (stepMs / 60000);
+  const earlier = before(history, current);
+  const prev = earlier.at(-1);
+  if (!prev || now - prev.timestamp.getTime() > MAX_STEP_MS) return null;
+  const delta = current.value - prev.value;
+  const step = delta / ((now - prev.timestamp.getTime()) / 60000);
 
-  const recent = history.filter(r => {
-    const t = r.timestamp.getTime();
-    return t < now && now - t <= FIT_WINDOW_MS;
-  });
-  const fit = fitSlope([...recent, current]);
-
-  let velocity: number;
-  if (step !== null && fit !== null) velocity = STEP_WEIGHT * step + (1 - STEP_WEIGHT) * fit;
-  else if (step !== null) velocity = step;
-  else if (fit !== null) velocity = fit;
-  else return null;
+  // without a recent previous sample the fit's window is empty too, so the
+  // step alone decides whether there is a trend at all
+  const fit = fitSlope([...earlier.filter(r => now - r.timestamp.getTime() <= FIT_WINDOW_MS), current]);
+  let velocity = fit === null ? step : STEP_WEIGHT * step + (1 - STEP_WEIGHT) * fit;
   // an arrow pointing against the delta printed next to it reads as a bug,
   // whatever the readings before it did
-  if (delta !== null && Math.abs(delta) >= NOISE_MG && Math.sign(velocity) === -Math.sign(delta)) {
+  if (Math.abs(delta) >= NOISE_MG && Math.sign(velocity) === -Math.sign(delta)) {
     velocity = 0;
   }
 

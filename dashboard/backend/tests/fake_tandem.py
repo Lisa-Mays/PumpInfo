@@ -19,11 +19,15 @@ _PUB = json.loads(RSAAlgorithm.to_jwk(_KEY.public_key()))
 _PUB.update({"kid": "K1", "use": "sig", "alg": "RS256"})
 
 
+LOGIN_PAGE = "https://tdcservices.tandemdiabetes.com/accounts/login"
+
+
 class Resp:
-    def __init__(self, status=200, body=None, url=None):
+    def __init__(self, status=200, body=None, url=None, headers=None):
         self.status_code = status
         self._body = body
         self.url = url
+        self.headers = headers or {}
         self.text = json.dumps(body) if body is not None else ""
 
     def json(self):
@@ -50,9 +54,12 @@ class FakeTandem:
         self.session_valid = False
         # pump clock minus utc; estimatedDateTime is the event's real utc time
         self.clock_offset = timedelta(0)
+        # counts key -> Resp served instead of the normal answer, while set
+        self.fail: dict = {}
 
     def hit(self, key):
         self.counts[key] = self.counts.get(key, 0) + 1
+        return self.fail.get(key)
 
     # event stream
     def add_stream(self, start: datetime, end: datetime, step_min: int = 5):
@@ -102,38 +109,50 @@ class FakeTandem:
     # http
     def post(self, url, json=None, data=None, headers=None, timeout=None):
         if url == tc.LOGIN:
-            self.hit("login")
+            if forced := self.hit("login"):
+                return forced
             if json["password"] != "pw":
                 return Resp(401, {"error": "bad"})
             self.session_valid = True
             return Resp(200, {"ok": True})
         if url == tc.TOKEN:
-            self.hit("token")
+            if forced := self.hit("token"):
+                return forced
             return Resp(200, {"access_token": self._access(), "id_token": self._id_token()})
         raise AssertionError("unexpected POST " + url)
 
     def get(self, url, headers=None, timeout=None, allow_redirects=True):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        # authorize answers with redirects, like the live service: straight to
+        # REDIR with the code, or to the login page when the sso session is gone
         if url.startswith(tc.AUTH):
-            self.hit("authorize")
+            if forced := self.hit("authorize"):
+                return forced
+            assert allow_redirects is False, "authorize redirects are followed by hand"
             if not self.session_valid:
-                return Resp(200, url="https://tdcservices.tandemdiabetes.com/accounts/login")
-            return Resp(200, url=tc.REDIR + "?code=C1")
+                return Resp(302, headers={"Location": "/accounts/login?ReturnUrl=%2Faccounts%2Fapi"})
+            return Resp(302, headers={"Location": tc.REDIR + "?code=C1"})
+        if url.startswith(LOGIN_PAGE):
+            self.hit("login_page")
+            return Resp(200)
         if url == tc.JWKS:
-            self.hit("jwks")
+            if forced := self.hit("jwks"):
+                return forced
             return Resp(200, {"keys": [_PUB]})
         bearer = (headers or {}).get("Authorization", "")[7:]
         if "/bff/" in url and bearer not in self.valid_access:
             self.hit("api_401")
             return Resp(401, {"status": 401})
         if "/bff/pumper/" in url:
-            self.hit("pumper")
+            if forced := self.hit("pumper"):
+                return forced
             last = max((e["pumpDateTime"] for e in self.events), default="2026-10-03T00:00:00")
             return Resp(200, {"highGlucoseThreshold": 180, "lowGlucoseThreshold": 70, "pumps": [
                 {"assignmentId": self.device, "lastUploadDate": last + "Z", "maxDateOfEvents": last,
                  "settings": {"details": {"reminders": {"siteChangeDays": 3}}}}]})
         if "/bff/pump-logs/" in url:
-            self.hit("pump_logs")
+            if forced := self.hit("pump_logs"):
+                return forced
             if "eventIds" in q:
                 return Resp(400, {"success": False, "error": {"name": "ZodError"}})
             start, end = q["startDate"][0].rstrip("Z"), q["endDate"][0].rstrip("Z")

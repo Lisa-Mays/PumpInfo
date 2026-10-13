@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+  # pull requests (dependabot's included) run the test job only
+  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -37,6 +39,12 @@ jobs:
           python -m pip install -r requirements-dev.txt
           python -m pytest -q
 
+      # known vulnerabilities in the locked packages (dependabot can't update
+      # the lock). the build jobs repeat this for their platform-only packages
+      - name: Audit Python dependencies
+        working-directory: dashboard/backend
+        run: pipx run --spec pip-audit==2.10.1 pip-audit -r requirements.lock --require-hashes --disable-pip
+
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -53,6 +61,7 @@ jobs:
 
   build-backend:
     needs: test
+    if: github.event_name != 'pull_request'
     strategy:
       matrix:
         include:
@@ -79,6 +88,11 @@ jobs:
       - name: Install backend build dependencies
         working-directory: dashboard/backend
         run: python -m pip install --require-hashes -r requirements.lock
+
+      # pywin32-ctypes and pefile only install on windows, macholib on macos
+      - name: Audit Python dependencies
+        working-directory: dashboard/backend
+        run: pipx run --spec pip-audit==2.10.1 pip-audit -r requirements.lock --require-hashes --disable-pip
 
       - name: Build backend with PyInstaller
         working-directory: dashboard/backend

@@ -35,6 +35,15 @@ fn api_token(backend: tauri::State<'_, Backend>) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let app = tauri::Builder::default()
+    // first, so a second launch exits before it spawns a backend of its own;
+    // it brings the running window forward instead
+    .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+      if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+      }
+    }))
     .plugin(tauri_plugin_shell::init())
     .invoke_handler(tauri::generate_handler![api_token])
     .manage(Backend {
@@ -136,12 +145,13 @@ fn stop_backend(app: &AppHandle) {
     return;
   }
 
-  // ask first so the backend closes its sessions cleanly
-  let asked = reqwest::blocking::Client::new()
-    .post(SHUTDOWN_URL)
-    .bearer_auth(&state.token)
+  // ask first so the backend closes its sessions cleanly. straight to
+  // localhost: a system HTTP proxy must never see the token
+  let asked = reqwest::blocking::Client::builder()
+    .no_proxy()
     .timeout(Duration::from_millis(800))
-    .send()
+    .build()
+    .and_then(|client| client.post(SHUTDOWN_URL).bearer_auth(&state.token).send())
     .is_ok_and(|resp| resp.status().is_success());
   if asked {
     let deadline = Instant::now() + SHUTDOWN_WAIT;

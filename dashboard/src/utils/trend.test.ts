@@ -49,4 +49,14 @@ describe('computeTrend', () => {
     expect(previousReading(h, h[1])).toBe(h[0]);
     expect(computeTrend(h, h[1])?.velocity).toBe(2);
   });
+
+  it("ignores the other feed's copy of the current sample", () => {
+    // pump relays falling 2.5 mg/dL/min; Dexcom stalled on its copy of the newest sample
+    const pump = series([150, 137.5, 125, 112.5]).map(r => ({ ...r, source: 'pump' as const }));
+    const current = pump.at(-1)!;
+    const staleDexcom: GlucoseReading = { value: 113, timestamp: new Date(current.timestamp.getTime() - 100_000), source: 'dexcom' };
+    const h = [...pump.slice(0, -1), staleDexcom, current];
+    expect(previousReading(h, current)).toBe(pump[2]);
+    expect(computeTrend(h, current)?.description).toBe('Falling');
+  });
 });

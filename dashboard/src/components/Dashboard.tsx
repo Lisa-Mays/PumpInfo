@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import type { GlucoseReading, PumpStatus, BolusEvent, ConnectionStatus, GlucoseSource } from '../types/glucose';
-import { DEFAULT_RANGES, pumpDataTime } from '../utils/glucose';
+import { pumpDataTime, rangesFor } from '../utils/glucose';
 import { describeGlucose } from '../utils/summary';
 import { computeTrend, previousReading } from '../utils/trend';
 import { GlucoseDisplay } from './GlucoseDisplay';
@@ -46,15 +46,7 @@ export function Dashboard({
 
   const { settings, update: updateSettings } = useSettings(pumpStatus.siteChangeDays);
 
-  // pump-profile thresholds override the defaults when the pump reports them;
-  // the urgent bands stay outside them so an in-range value is never "urgent"
-  const high = pumpStatus.highThreshold ?? DEFAULT_RANGES.high;
-  const low = pumpStatus.lowThreshold ?? DEFAULT_RANGES.low;
-  const ranges = {
-    low, high,
-    urgentLow: Math.min(DEFAULT_RANGES.urgentLow, low),
-    urgentHigh: Math.max(DEFAULT_RANGES.urgentHigh, high),
-  };
+  const ranges = rangesFor(pumpStatus.lowThreshold, pumpStatus.highThreshold);
 
   // the sidebar delta and the trend arrow come from the same pair of readings
   const previous = currentReading ? previousReading(history, currentReading) : null;
@@ -63,7 +55,9 @@ export function Dashboard({
   const summary = describeGlucose(history, currentReading, trend, iob);
   // why a feed stopped, when it's something only the user can fix
   const rejectedNames = [rejected.dexcom && 'Dexcom', rejected.tandem && 'Tandem'].filter(Boolean);
-  const alert = refused ? 'Another copy of PumpDash is running; close it'
+  // a second copy of the app can't start (single instance), so a backend that
+  // refuses this app's token is one an older PumpDash left running
+  const alert = refused ? 'An old PumpDash backend is running: end pumpdash-backend, then restart PumpDash'
     : rejectedNames.length ? `${rejectedNames.join(' and ')} sign-in rejected` : null;
 
   if (settings.glanceMode) {

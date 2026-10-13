@@ -40,6 +40,9 @@ const HOUR_MS = 60 * 60 * 1000;
 // events closer than this share of the visible range (about one glyph width)
 // share a slot in the event lane
 const EVENT_SLOT_FRACTION = 1 / 80;
+// empty room past the newest reading, as a share of the visible range, so
+// the halo dot sits the same distance off the right edge on every view
+const RIGHT_PAD_FRACTION = 0.035;
 
 // every lane shares these so their plot areas align vertically
 const AXIS_WIDTH = 36;
@@ -206,7 +209,7 @@ export function GlucoseChart({
   // every lane shares this domain; a reading dated a little ahead of the pc
   // clock widens it for all of them, never for one lane alone
   const xMax = Math.max(now, filtered.at(-1)?.timestamp.getTime() ?? now);
-  const xDomain: [number, number] = [cutoff, xMax];
+  const xDomain: [number, number] = [cutoff, xMax + timeRange * HOUR_MS * RIGHT_PAD_FRACTION];
   // basal is known up to the pump's last report, or its last basal change if
   // that was logged after the report
   const lastBasalChange = basalSeries?.at(-1)?.t.getTime() ?? -Infinity;

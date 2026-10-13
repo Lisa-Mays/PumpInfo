@@ -125,7 +125,7 @@ function HealthPanel({
   const wsLabel = wsStatus === 'connected' ? 'Connected' : wsStatus === 'connecting' ? 'Connecting…' : 'Disconnected';
 
   const beLevel: StatusLevel = refused ? 'danger' : backend === 'running' ? 'ok' : backend === 'checking' ? 'warn' : 'danger';
-  const beLabel = refused ? 'Owned by another copy'
+  const beLabel = refused ? 'Port held by another process'
     : backend === 'running' ? (demo ? 'Running (demo)' : 'Running') : backend === 'checking' ? 'Checking…' : 'Unreachable';
 
   return (

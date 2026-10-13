@@ -10,7 +10,9 @@ a one-line EVENT_MAP change.
 import os
 import json
 import base64
+import email.utils
 import logging
+import random
 import threading
 import urllib.parse
 import time
@@ -67,6 +69,79 @@ COLD_FETCH_RETRY_SECONDS = 60
 # oauth errors on the authorize redirect that mean "sign in again"; anything
 # else (server_error, temporarily_unavailable) is an outage, not a bad password
 _REAUTH_ERRORS = {"login_required", "access_denied", "interaction_required", "consent_required"}
+# failed requests back off per kind of endpoint (sign-in, profile, events):
+# 3, 6, 12, 24, then 30 min between tries until one succeeds. a 429 pauses
+# every kind for its Retry-After. up to +20% jitter so installs that failed
+# together don't all come back at the same second
+BACKOFF_BASE_SECONDS = 3 * 60
+BACKOFF_CAP_SECONDS = 30 * 60
+BACKOFF_JITTER = 0.2
+RETRY_AFTER_CAP_SECONDS = 24 * 3600
+# connect() and the cold fetch right after it share one profile request
+META_REUSE_SECONDS = 60
+# authorize normally redirects once, straight to REDIR
+MAX_AUTH_REDIRECTS = 5
+
+
+class Cooldown(ConnectionError):
+    """a kind of tandem endpoint is backing off after errors. raised before
+    anything is sent, so callers treat it like any connection failure."""
+
+    def __init__(self, kind: str, seconds: float):
+        super().__init__(f"Tandem {kind} requests paused for {round(seconds)}s after errors")
+        self.kind = kind
+        self.seconds = seconds
+
+
+class _Backoff:
+    """consecutive-failure backoff for one kind of endpoint."""
+
+    def __init__(self):
+        self.failures = 0
+        self.until = 0.0  # time.monotonic()
+
+    def remaining(self) -> float:
+        return max(0.0, self.until - time.monotonic())
+
+    def fail(self, at_least: float = 0.0) -> float:
+        self.failures += 1
+        delay = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2 ** min(self.failures - 1, 10))
+        delay = max(delay * (1 + random.uniform(0, BACKOFF_JITTER)), at_least)
+        self.hold(delay)
+        return delay
+
+    def hold(self, seconds: float) -> None:
+        self.until = max(self.until, time.monotonic() + seconds)
+
+    def succeed(self) -> None:
+        self.failures = 0
+        self.until = 0.0
+
+
+def _endpoint_kind(url: str) -> str:
+    if url.startswith(f"{SRC}/api/reports/bff/pump-logs/"):
+        return "events"
+    if url.startswith(f"{SRC}/"):
+        return "profile"
+    return "sign-in"
+
+
+def _retry_after_seconds(resp) -> float:
+    """a 429's Retry-After (seconds or an http date) in seconds; 0 when absent."""
+    raw = (getattr(resp, "headers", None) or {}).get("Retry-After")
+    if not raw:
+        return 0.0
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(raw)
+        except (TypeError, ValueError):
+            return 0.0
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, min(RETRY_AFTER_CAP_SECONDS, seconds))
 
 
 def _new_session() -> requests.Session:
@@ -291,6 +366,52 @@ class TandemManager:
         self._cache_device: Optional[str] = None
         self._cache_max_seq: int = -1  # newest sequenceNumber seen, any code
         self._last_full_fetch: float = 0.0
+        self._backoff = {kind: _Backoff() for kind in ("sign-in", "profile", "events")}
+        # (time.monotonic(), result) of the last successful fetch_metadata
+        self._meta_cache: Optional[tuple[float, dict]] = None
+
+    def retry_after(self) -> float:
+        """seconds until every kind of endpoint is accepting requests again;
+        0 when none is backing off."""
+        return max(b.remaining() for b in self._backoff.values())
+
+    def _send(self, method: str, url: str, **kwargs):
+        """every tandem request goes through here. refuses locally while the
+        endpoint's kind is backing off, and records the outcome. errors where
+        nothing reached tandem (dns, refused connection) don't count; 401/403
+        don't either, the token renewal in _authorized_get and the password
+        retry schedule own those."""
+        kind = _endpoint_kind(url)
+        gate = self._backoff[kind]
+        wait = gate.remaining()
+        if wait > 0:
+            raise Cooldown(kind, wait)
+        try:
+            resp = getattr(self.sess, method)(url, **kwargs)
+        except requests.exceptions.ConnectTimeout:
+            raise
+        except requests.exceptions.Timeout:
+            self._note_failure(kind, None)  # read timeout: tandem got it
+            raise
+        status = resp.status_code
+        if status < 400:
+            gate.succeed()
+        elif status not in (401, 403):
+            self._note_failure(kind, resp)
+        return resp
+
+    def _note_failure(self, kind: str, resp) -> None:
+        status = resp.status_code if resp is not None else "timeout"
+        if status == 429:
+            delay = self._backoff[kind].fail(at_least=_retry_after_seconds(resp))
+            # rate limits are per client, so every kind waits
+            for b in self._backoff.values():
+                b.hold(delay)
+            log.warning(f"[Tandem] Rate limited (429); pausing all requests for {delay / 60:.1f} min")
+        else:
+            delay = self._backoff[kind].fail()
+            log.warning(f"[Tandem] {kind} request failed ({status}); "
+                        f"next {kind} request in {delay / 60:.1f} min")
 
     def authenticate(self, force: bool = False) -> bool:
         """valid access token, renewing only when needed.
@@ -338,7 +459,8 @@ class TandemManager:
 
     def _exchange_code_locked(self, code: str, verifier: str) -> None:
         """authorization code -> tokens, verify id_token, set pumper_id."""
-        tok = self.sess.post(
+        tok = self._send(
+            "post",
             TOKEN,
             data={
                 "grant_type": "authorization_code",
@@ -373,8 +495,19 @@ class TandemManager:
             f"&redirect_uri={urllib.parse.quote_plus(REDIR)}"
             f"&code_challenge={challenge}&code_challenge_method=S256"
         )
-        final_url = self.sess.get(auth_url, headers=HDR, allow_redirects=True, timeout=REQUEST_TIMEOUT).url
-        query = urllib.parse.parse_qs(urllib.parse.urlparse(final_url).query)
+        # redirects are followed by hand and stop at the one to REDIR: the code
+        # is in that redirect's address, and the page behind it is the tandem
+        # web app, which this client never needs to download
+        url = auth_url
+        for _ in range(MAX_AUTH_REDIRECTS):
+            resp = self._send("get", url, headers=HDR, allow_redirects=False, timeout=REQUEST_TIMEOUT)
+            location = resp.headers.get("Location") if 300 <= resp.status_code < 400 else None
+            if not location:
+                break
+            url = urllib.parse.urljoin(url, location)
+            if url.startswith(REDIR):
+                break
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
         codes = query.get("code")
         if not codes:
             err = (query.get("error") or [None])[0]
@@ -389,7 +522,7 @@ class TandemManager:
         """jwks key for kid; cached, refetched once if the kid is new."""
         for refetch in (False, True):
             if self._jwks is None or refetch:
-                self._jwks = self.sess.get(JWKS, timeout=REQUEST_TIMEOUT).json()["keys"]
+                self._jwks = self._send("get", JWKS, timeout=REQUEST_TIMEOUT).json()["keys"]
             for k in self._jwks:
                 if k.get("kid") == kid:
                     return RSAAlgorithm.from_jwk(json.dumps(k))
@@ -421,7 +554,8 @@ class TandemManager:
         try:
             # the credential check; it leaves the sso session cookie the
             # authorize step below (and later silent renewals) rely on
-            self.sess.post(
+            self._send(
+                "post",
                 LOGIN,
                 json={"username": self.email, "password": self.password},
                 headers={**HDR, "Referer": AUTH},
@@ -456,16 +590,23 @@ class TandemManager:
         the jwt exp check is local, so renewal only costs network when the
         30-minute token is actually due, and no request is spent on a 401
         first. 401/403 still get one forced renewal and retry (token revoked
-        server-side, or the waf/stale-session behavior).
+        server-side, or the waf/stale-session behavior). refused again with a
+        fresh token is a block, not an expiry, and backs off like any error.
         """
+        kind = _endpoint_kind(url)
+        wait = self._backoff[kind].remaining()
+        if wait > 0:
+            raise Cooldown(kind, wait)  # before any token renewal
         self.authenticate()
         headers = {**HDR, "Authorization": f"Bearer {self.access_token}"}
-        resp = self.sess.get(url, headers=headers, timeout=timeout)
+        resp = self._send("get", url, headers=headers, timeout=timeout)
 
         if resp.status_code in (401, 403):
             if self.authenticate(force=True):
                 headers["Authorization"] = f"Bearer {self.access_token}"
-                resp = self.sess.get(url, headers=headers, timeout=timeout)
+                resp = self._send("get", url, headers=headers, timeout=timeout)
+            if resp.status_code in (401, 403):
+                self._note_failure(kind, resp)
 
         if resp.status_code >= 400:
             # the bff answers 4xx with problem-details json; its detail field
@@ -474,7 +615,15 @@ class TandemManager:
         resp.raise_for_status()
         return resp
 
-    def fetch_metadata(self) -> Optional[dict]:
+    def recent_metadata(self, max_age: float = META_REUSE_SECONDS) -> Optional[dict]:
+        """the last fetch_metadata result if it is under max_age seconds old.
+        never a network call."""
+        cached = self._meta_cache
+        if cached and time.monotonic() - cached[0] <= max_age:
+            return dict(cached[1])
+        return None
+
+    def fetch_metadata(self, max_age: float = 0) -> Optional[dict]:
         """device discovery via the bff pumper profile.
 
         returns {"lastUploadedAt", "maxDateWithEvents"}, the two keys the
@@ -483,10 +632,21 @@ class TandemManager:
         the user's configured glucose thresholds (mg/dL) from the profile,
         and "siteChangeDays", the pump's site-change reminder interval.
         also sets self.device_id to the assignmentId of the pump with the
-        newest upload.
+        newest upload. with max_age, a result that recent is reused instead.
         """
         if not self.pumper_id:
             return None
+        if max_age:
+            recent = self.recent_metadata(max_age)
+            if recent is not None:
+                return recent
+        meta = self._fetch_metadata()
+        if meta is not None:
+            self._meta_cache = (time.monotonic(), meta)
+            return dict(meta)
+        return None
+
+    def _fetch_metadata(self) -> Optional[dict]:
         try:
             url = f"{SRC}/api/reports/bff/pumper/{self.pumper_id}"
             resp = self._authorized_get(url)
@@ -530,6 +690,9 @@ class TandemManager:
                 "lowThreshold": data.get("lowGlucoseThreshold"),
                 "siteChangeDays": reminders.get("siteChangeDays"),
             }
+        except Cooldown as e:
+            log.info(f"[Tandem] Metadata skipped: {e}")
+            return None
         except Exception as e:
             log.warning(f"[Tandem] Metadata error: {e}")
             return None
@@ -577,6 +740,10 @@ class TandemManager:
                 if needs_full:
                     self._pull_full(min_date, max_date)
                 self._last_error = None
+            except Cooldown as e:
+                self._last_error = str(e)
+                log.info(f"[Tandem] Event fetch skipped: {e}")
+                return None
             except Exception as e:
                 self._last_error = f"{type(e).__name__}: {e}"
                 log.exception(f"[Tandem] Event fetch error: {e}")
@@ -1071,7 +1238,8 @@ class TandemManager:
         min_date = (now - timedelta(days=7)).strftime("%Y-%m-%d")
         max_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
 
-        meta = self.fetch_metadata()
+        # connect() fetched the profile a moment ago; reuse it
+        meta = self.fetch_metadata(max_age=META_REUSE_SECONDS)
         events = self.fetch_pump_events(min_date, max_date)
         if events:
             log.info(f"[Tandem] Got {len(events)} events from device {self.device_id}")

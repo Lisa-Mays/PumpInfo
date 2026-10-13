@@ -7,7 +7,14 @@ poller checks every QUIET_MAX (catches early manual syncs), from DUE_LEAD
 before the expected upload it checks every DUE_INTERVAL, and once the upload
 is overdue it backs off to OVERDUE_INTERVAL, then LONG_OVERDUE_INTERVAL. the
 expected interval is the median of recent upload gaps measured on tandem's
-own lastUploadDate, so poll timing never skews the stats.
+own lastUploadDate, so poll timing never skews the stats. only uploads that
+bring new events count: the pump also uploads at each profile time-segment
+boundary with nothing new, and those would restart the clock just before the
+real upload lands.
+
+after a failed check the next one waits RETRY_INTERVAL, or longer while the
+client is backing off (see tandem_client.Cooldown). the provider's own fetch
+at connect stands in for the first check, so starting up doesn't repeat it.
 
 every check is logged to tandem_upload_log.jsonl.
 """
@@ -15,6 +22,7 @@ every check is logged to tandem_upload_log.jsonl.
 import asyncio
 import json
 import logging
+import math
 import os
 import random
 import statistics
@@ -35,7 +43,7 @@ DUE_WINDOW_AFTER = 15 * 60       # keep the fast cadence this long past expected
 OVERDUE_INTERVAL = 5 * 60        # upload late
 LONG_OVERDUE_AFTER = 2 * 3600    # since last upload
 LONG_OVERDUE_INTERVAL = 10 * 60  # phone out of range, pump offline, overnight
-RETRY_INTERVAL = 3 * 60          # metadata or event fetch failed
+RETRY_INTERVAL = 3 * 60          # metadata or event fetch failed (minimum)
 DEFAULT_UPLOAD_INTERVAL = 60 * 60
 MIN_EXPECTED, MAX_EXPECTED = 30 * 60, 120 * 60
 MIN_SLEEP = 60
@@ -161,6 +169,44 @@ class TandemPoller:
         log.info("[TandemPoller] Started - adaptive schedule, "
                  f"expected upload every ~{round(self.expected_interval() / 60)} min")
 
+    def _retry_delay(self) -> int:
+        """after a failed check: RETRY_INTERVAL, or longer while the client is
+        backing off, so the next check isn't refused before it starts."""
+        return max(RETRY_INTERVAL, math.ceil(self.mgr.retry_after()))
+
+    def _note_meta(self, meta: dict) -> tuple[bool, Optional[str], Optional[str]]:
+        """fold one metadata result into the upload rhythm. returns (is_new,
+        lastUploadedAt, maxDateWithEvents)."""
+        uploaded_raw = meta.get("lastUploadedAt")
+        uploaded = _parse_utc(uploaded_raw)
+        max_event_ts = meta.get("maxDateWithEvents")
+        is_new = max_event_ts is not None and max_event_ts != self._last_seen_max
+
+        # an upload with no new events leaves the schedule alone
+        if is_new and uploaded and (self._last_upload is None or uploaded > self._last_upload):
+            if self._last_upload is not None:
+                self._note_gap((uploaded - self._last_upload).total_seconds())
+            self._last_upload = uploaded
+        return is_new, uploaded_raw, max_event_ts
+
+    def _first_delay(self) -> int:
+        """seconds before the first check. when the provider has just fetched
+        (connect plus cold start), that fetch counts as the first check rather
+        than being repeated a second later; after a failed one, any backoff is
+        waited out first."""
+        meta = self.mgr.recent_metadata()
+        state = self.mgr.cached_pump_state()
+        uploaded = meta and (meta.get("lastUploadedAt") or meta.get("maxDateWithEvents"))
+        if not (meta and state and state.get("lastUploadedAt") == uploaded):
+            return math.ceil(self.mgr.retry_after())
+        is_new, uploaded_raw, max_event_ts = self._note_meta(meta)
+        self._last_max_event = max_event_ts  # that fetch pulled the events through here
+        delay = next_check_delay(datetime.now(timezone.utc), self._last_upload, self.expected_interval())
+        self._log_check(is_new, max_event_ts, uploaded_raw, delay)
+        if is_new:
+            self._last_seen_max = max_event_ts
+        return delay
+
     def stop(self):
         self._running = False
         if self._task:
@@ -187,6 +233,9 @@ class TandemPoller:
             _read_log(trim=True)
 
     async def _poll_loop(self):
+        delay = self._first_delay()
+        if delay:
+            await asyncio.sleep(delay)
         while self._running:
             delay = await self._check()
             if self.mgr.auth_retry_at is None:
@@ -202,18 +251,12 @@ class TandemPoller:
         try:
             meta = await asyncio.to_thread(self.mgr.fetch_metadata)
             if not meta:
-                self._log_check(False, None, next_check_s=RETRY_INTERVAL)
-                return RETRY_INTERVAL
+                delay = self._retry_delay()
+                self._log_check(False, None, next_check_s=delay)
+                return delay
 
-            uploaded_raw = meta.get("lastUploadedAt")
-            uploaded = _parse_utc(uploaded_raw)
-            if uploaded and (self._last_upload is None or uploaded > self._last_upload):
-                if self._last_upload is not None:
-                    self._note_gap((uploaded - self._last_upload).total_seconds())
-                self._last_upload = uploaded
+            is_new, uploaded_raw, max_event_ts = self._note_meta(meta)
 
-            max_event_ts = meta.get("maxDateWithEvents")
-            is_new = max_event_ts is not None and max_event_ts != self._last_seen_max
             # also fetch while nothing is cached: if the pull at connect
             # failed, waiting for the next upload could leave the panel empty
             # for an hour or more
@@ -242,7 +285,7 @@ class TandemPoller:
                     log.warning("[TandemPoller] Event pull failed, retrying next check")
 
             if fetch_failed:
-                delay = RETRY_INTERVAL
+                delay = self._retry_delay()
             else:
                 delay = next_check_delay(datetime.now(timezone.utc), self._last_upload,
                                          self.expected_interval())
@@ -253,8 +296,9 @@ class TandemPoller:
 
         except Exception as e:
             log.warning(f"[TandemPoller] Check error: {e}")
-            self._log_check(False, None, next_check_s=RETRY_INTERVAL)
-            return RETRY_INTERVAL
+            delay = self._retry_delay()
+            self._log_check(False, None, next_check_s=delay)
+            return delay
 
     @staticmethod
     def get_pattern_summary() -> dict:

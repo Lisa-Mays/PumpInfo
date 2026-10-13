@@ -1,10 +1,12 @@
 """auth renewal and the incremental event cache, against a fake tandem."""
 
+import email.utils
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import requests
 
 import tandem_client as tc
 from errors import AuthError
@@ -53,7 +55,7 @@ def test_expired_sso_session_falls_back_to_password_login():
     expire_token(m)
     f.counts.clear()
     m._authorized_get(PUMPER)
-    assert f.counts == {"authorize": 2, "login": 1, "token": 1, "pumper": 1}
+    assert f.counts == {"authorize": 2, "login_page": 1, "login": 1, "token": 1, "pumper": 1}
 
 
 def test_revoked_token_gets_one_forced_renewal():
@@ -112,7 +114,7 @@ def test_sign_in_outage_is_not_reported_as_a_bad_password():
 
     def outage(url, **kw):
         if url.startswith(tc.AUTH):
-            return Resp(200, url=tc.REDIR + "?error=temporarily_unavailable")
+            return Resp(302, headers={"Location": tc.REDIR + "?error=temporarily_unavailable"})
         return real_get(url, **kw)
 
     f.get = outage
@@ -306,3 +308,119 @@ def test_estimate_from_a_real_fetch_with_an_offset_pump_clock():
     out = estimate_pump_state(state, utc_now)
     # the newest snapshot is 25-30 minutes old in real time, whatever the clocks say
     assert 25 <= out["dataAgeMinutes"] <= 30
+
+
+def test_renewal_reads_the_code_from_the_redirect_without_loading_the_web_app():
+    # the fake fails the test on any GET to REDIR, the tandem web app page
+    f = FakeTandem()
+    m = manager(f)
+    m.authenticate()
+    expire_token(m)
+    f.counts.clear()
+    m.authenticate()
+    assert f.counts == {"authorize": 1, "token": 1}
+
+
+def test_connect_then_cold_fetch_reads_the_profile_once(stocked):
+    f, m, _ = stocked
+    f.counts.clear()
+    assert m.fetch_metadata()  # what connect() does
+    assert m.get_latest_pump_data()  # the cold fetch right after
+    assert f.counts == {"pumper": 1, "pump_logs": 1}
+
+
+# --- backoff ---
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(tc.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(tc, "BACKOFF_JITTER", 0.0)
+    return now
+
+
+def test_failing_endpoint_backs_off_and_is_not_asked_meanwhile(stocked, clock):
+    f, m, _ = stocked
+    f.fail["pump_logs"] = Resp(400, {"detail": "Unrecognized key"})
+    mn, mx = window()
+    waits = []
+    for _ in range(6):
+        assert m.fetch_pump_events(mn, mx) is None
+        waits.append(round(m.retry_after()))
+        f.counts.clear()
+        assert m.fetch_pump_events(mn, mx) is None  # inside the pause: nothing sent
+        assert "pump_logs" not in f.counts
+        clock[0] += m.retry_after() + 1
+    assert waits == [180, 360, 720, 1440, 1800, 1800]
+
+    f.fail.clear()
+    assert m.fetch_pump_events(mn, mx)
+    assert m.retry_after() == 0
+
+
+def test_rate_limit_pauses_every_endpoint_for_its_retry_after(stocked, clock):
+    f, m, _ = stocked
+    f.fail["pumper"] = Resp(429, headers={"Retry-After": "3600"})
+    assert m.fetch_metadata() is None
+    assert m.retry_after() >= 3600
+    f.fail.clear()
+    f.counts.clear()
+    expire_token(m)
+    assert m.fetch_metadata() is None
+    assert m.fetch_pump_events(*window()) is None
+    assert f.counts == {}  # not even a token renewal
+    clock[0] += 3601
+    assert m.fetch_metadata() is not None
+
+
+def test_retry_after_accepts_seconds_or_a_date():
+    when = email.utils.format_datetime(datetime.now(timezone.utc) + timedelta(minutes=10), usegmt=True)
+    assert 590 <= tc._retry_after_seconds(Resp(429, headers={"Retry-After": when})) <= 600
+    assert tc._retry_after_seconds(Resp(429, headers={"Retry-After": "120"})) == 120
+    assert tc._retry_after_seconds(Resp(429)) == 0
+
+
+def test_refused_even_with_a_fresh_token_backs_off(stocked, clock):
+    # a waf block, not an expired token: one renewal, then a pause
+    f, m, _ = stocked
+    f.fail["pumper"] = Resp(403, {"error": "blocked"})
+    f.counts.clear()
+    assert m.fetch_metadata() is None
+    assert f.counts == {"pumper": 2, "authorize": 1, "token": 1}
+    f.counts.clear()
+    assert m.fetch_metadata() is None
+    assert f.counts == {}
+    assert m.retry_after() >= tc.BACKOFF_BASE_SECONDS
+
+
+def test_sign_in_outage_holds_back_the_password(stocked, clock):
+    f, m, _ = stocked
+    f.fail["login"] = Resp(503)
+    f.session_valid = False
+    expire_token(m)
+    f.counts.clear()
+    for _ in range(5):
+        assert m.fetch_metadata() is None
+    assert f.counts == {"authorize": 1, "login_page": 1, "login": 1}
+
+
+def test_read_timeout_backs_off(stocked, clock):
+    f, m, _ = stocked
+
+    def slow(url, **kw):
+        raise requests.exceptions.ReadTimeout("no answer")
+
+    f.get = slow
+    assert m.fetch_metadata() is None
+    assert m.retry_after() >= tc.BACKOFF_BASE_SECONDS
+
+
+def test_network_down_is_not_counted_against_tandem(stocked, clock):
+    f, m, _ = stocked
+
+    def offline(url, **kw):
+        raise requests.exceptions.ConnectionError("name resolution failed")
+
+    f.get = offline
+    assert m.fetch_metadata() is None
+    assert m.retry_after() == 0

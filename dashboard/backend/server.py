@@ -335,16 +335,18 @@ async def _activate_pump(provider: PumpProvider) -> Optional[dict]:
     pump = provider
     if pump_poller:
         pump_poller.stop()
-    pump_poller = pump.create_poller(broadcast)
-    pump_poller.start()
+        pump_poller = None
 
-    # fetch now rather than waiting for the poller's first upload check. a
-    # failure leaves the account connected; the poller fetches again
+    # fetch now, then start the poller: its first check reuses this fetch
+    # instead of repeating it a second later. a failure leaves the account
+    # connected; the poller fetches again once any backoff has passed
     try:
         pump_data = await pump.get_latest_state()
     except Exception as e:
         log.warning(f"[Pump] First fetch failed, the poller will retry: {e}")
-        return None
+        pump_data = None
+    pump_poller = pump.create_poller(broadcast)
+    pump_poller.start()
     if pump_data:
         await broadcast({"type": "pump_update", "data": pump_data})
     return pump_data

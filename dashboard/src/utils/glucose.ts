@@ -85,13 +85,37 @@ export const DEFAULT_RANGES: GlucoseRange = {
   urgentHigh: 250,
 };
 
+// pump-profile thresholds outside this are taken as bad data, not a setting
+const PLAUSIBLE_MGDL = { min: 40, max: 400 };
+
+function plausible(v: number | undefined): number | undefined {
+  return v !== undefined && v >= PLAUSIBLE_MGDL.min && v <= PLAUSIBLE_MGDL.max ? v : undefined;
+}
+
+/**
+ * The pump profile's low/high thresholds when it reports sensible ones, else
+ * the defaults. The urgent bands stay outside them, so an in-range value is
+ * never "urgent".
+ */
+export function rangesFor(lowThreshold?: number, highThreshold?: number): GlucoseRange {
+  let low = plausible(lowThreshold) ?? DEFAULT_RANGES.low;
+  let high = plausible(highThreshold) ?? DEFAULT_RANGES.high;
+  if (low >= high) ({ low, high } = DEFAULT_RANGES);
+  return {
+    low, high,
+    urgentLow: Math.min(DEFAULT_RANGES.urgentLow, low),
+    urgentHigh: Math.max(DEFAULT_RANGES.urgentHigh, high),
+  };
+}
+
 /** low <= value <= high is in range, the same rule time-in-range counts by.
- *  outside it, the urgent limits themselves are urgent */
+ *  urgent low includes 55 (where Dexcom's urgent-low alarm sounds); urgent
+ *  high starts above 250, the consensus "very high" band */
 export function getGlucoseZone(value: number, ranges = DEFAULT_RANGES): GlucoseZone {
   if (value >= ranges.low && value <= ranges.high) return 'inRange';
   if (value <= ranges.urgentLow) return 'urgentLow';
   if (value < ranges.low) return 'low';
-  if (value >= ranges.urgentHigh) return 'urgentHigh';
+  if (value > ranges.urgentHigh) return 'urgentHigh';
   return 'high';
 }
 

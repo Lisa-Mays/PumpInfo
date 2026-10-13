@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
+const BAR_HEIGHT = 32;
 const HIDE_DELAY_MS = 400;
 // the pointer this close to the top shows the bar. the outermost few pixels
 // can belong to the window's resize border, so the zone reaches past them
@@ -20,42 +21,57 @@ function Bar() {
   const [shown, setShown] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const hideTimer = useRef<number | undefined>(undefined);
+  const barRef = useRef<HTMLDivElement>(null);
   const [appWindow] = useState(getCurrentWindow);
 
   useEffect(() => {
+    const hideSoon = () => {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = window.setTimeout(() => setShown(false), HIDE_DELAY_MS);
+    };
+    // driven by the pointer's height on the page, not by entering and leaving
+    // the bar: a quick flick through the top edge never enters it, and would
+    // leave it down over the status at the top of the dashboard
     const onMove = (e: MouseEvent) => {
       if (e.clientY <= TRIGGER_PX) {
         clearTimeout(hideTimer.current);
         setShown(true);
+      } else if (e.clientY <= BAR_HEIGHT) {
+        clearTimeout(hideTimer.current); // back over the bar before it hid
+      } else if (!barRef.current?.contains(document.activeElement)) {
+        hideSoon();
       }
     };
     document.addEventListener('mousemove', onMove);
+    document.documentElement.addEventListener('mouseleave', hideSoon);
     // a failed query keeps the icon it has
     const syncMaximized = () => { appWindow.isMaximized().then(setMaximized, () => {}); };
     syncMaximized();
     const unlisten = appWindow.onResized(syncMaximized);
     return () => {
       document.removeEventListener('mousemove', onMove);
+      document.documentElement.removeEventListener('mouseleave', hideSoon);
       unlisten.then(off => off(), () => { /* never subscribed */ });
       clearTimeout(hideTimer.current);
     };
   }, [appWindow]);
 
-  const show = () => {
+  // keyboard focus (tab) shows the bar too; buttons don't take focus on click
+  const onFocus = () => {
     clearTimeout(hideTimer.current);
     setShown(true);
   };
-  const hideSoon = () => {
-    clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => setShown(false), HIDE_DELAY_MS);
+  const onBlur = (e: FocusEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setShown(false);
   };
 
   return (
     <div
+      ref={barRef}
       data-tauri-drag-region="deep"
       className="fixed inset-x-0 top-0 flex items-center select-none"
       style={{
-        height: 32,
+        height: BAR_HEIGHT,
         zIndex: 80,
         background: 'var(--bg-elevated)',
         borderBottom: '1px solid var(--border-strong)',
@@ -64,10 +80,8 @@ function Bar() {
         transform: shown ? 'translateY(0)' : 'translateY(-100%)',
         transition: 'transform 0.15s ease',
       }}
-      onMouseEnter={show}
-      onMouseLeave={hideSoon}
-      onFocus={show}
-      onBlur={hideSoon}
+      onFocus={onFocus}
+      onBlur={onBlur}
     >
       <span className="pl-3 text-[12px] font-medium" style={{ color: 'var(--text-muted)' }}>PumpDash</span>
       <div className="ml-auto flex h-full">
@@ -100,11 +114,13 @@ function BarButton({ label, danger = false, onClick, children }: {
       aria-label={label}
       title={label}
       onClick={onClick}
+      // a clicked button keeping focus would re-show the bar on every refocus of the window
+      onMouseDown={e => e.preventDefault()}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       className="flex h-full w-11 items-center justify-center border-none cursor-pointer transition-colors"
       style={{
-        background: hover ? (danger ? '#c42b1c' : 'var(--pill-bg)') : 'transparent',
+        background: hover ? (danger ? '#c42b1c' : 'color-mix(in srgb, var(--text-primary) 12%, transparent)') : 'transparent',
         color: hover && danger ? '#fff' : 'var(--text-secondary)',
       }}
     >

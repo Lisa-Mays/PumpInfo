@@ -19,7 +19,7 @@ interface BackendState extends BackendData {
   connectionStatus: ConnectionStatus;
   /** the service refused the saved password; the backend has stopped or is waiting to retry */
   rejected: SignInRejected;
-  /** the backend on the port turned this app's token down: another copy of PumpDash owns it */
+  /** the backend on the port turned this app's token down: it isn't this launch's */
   refused: boolean;
 }
 
@@ -37,7 +37,15 @@ async function postJson(path: string, body: unknown): Promise<ConnectResult> {
     if (resp.ok) return { ok: true };
     const text = await resp.text();
     let detail: unknown;
-    try { detail = JSON.parse(text).detail; } catch { detail = text; }
+    try {
+      detail = JSON.parse(text).detail;
+    } catch {
+      // not the api's own json: the token check refused this app, which a
+      // backend left over from an earlier launch does
+      detail = resp.status === 401
+        ? 'PumpDash could not reach its own background service. Close PumpDash, end pumpdash-backend in Task Manager if it is still running, and start PumpDash again.'
+        : text;
+    }
     return { ok: false, error: typeof detail === 'string' && detail ? detail : 'Connection failed' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Connection failed' };

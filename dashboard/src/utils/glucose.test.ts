@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GlucoseReading } from '../types/glucose';
 import {
-  mergeReadings, trimHistory, parseTimestamp, getGlucoseZone, calculateTimeInRange,
+  mergeReadings, trimHistory, parseTimestamp, getGlucoseZone, calculateTimeInRange, rangesFor,
   calculateAverageBG, isReadingStale, MIN_STATS_READINGS, DEFAULT_RANGES,
 } from './glucose';
 
@@ -68,11 +68,11 @@ describe('zones and time in range agree on the boundaries', () => {
     expect(getGlucoseZone(181)).toBe('high');
     expect(getGlucoseZone(54)).toBe('urgentLow');
     expect(getGlucoseZone(251)).toBe('urgentHigh');
-    // the urgent limits are urgent, as Dexcom alerts at 55
+    // 55 is urgent, as Dexcom alarms there; urgent high starts above 250
     expect(getGlucoseZone(55)).toBe('urgentLow');
     expect(getGlucoseZone(56)).toBe('low');
-    expect(getGlucoseZone(250)).toBe('urgentHigh');
-    expect(getGlucoseZone(249)).toBe('high');
+    expect(getGlucoseZone(250)).toBe('high');
+    expect(getGlucoseZone(251)).toBe('urgentHigh');
   });
 
   it('never calls an in-range value urgent when a pump threshold sits on an urgent limit', () => {
@@ -96,5 +96,14 @@ describe('isReadingStale', () => {
     expect(isReadingStale(dex(0), T + 11 * 60 * 1000)).toBe(false);
     expect(isReadingStale(dex(0), T + 13 * 60 * 1000)).toBe(true);
     expect(isReadingStale(dex(600), T)).toBe(false);
+  });
+});
+
+describe('pump-profile ranges', () => {
+  it('uses sensible pump thresholds and falls back on bad ones', () => {
+    expect(rangesFor(80, 200)).toEqual({ low: 80, high: 200, urgentLow: 55, urgentHigh: 250 });
+    expect(rangesFor(0, 180)).toEqual({ low: 70, high: 180, urgentLow: 55, urgentHigh: 250 });
+    expect(rangesFor(150, 120)).toEqual({ low: 70, high: 180, urgentLow: 55, urgentHigh: 250 });
+    expect(rangesFor(undefined, 300)).toEqual({ low: 70, high: 300, urgentLow: 55, urgentHigh: 300 });
   });
 });
