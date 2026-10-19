@@ -118,6 +118,8 @@ def generate_demo_pump_state() -> dict:
     """fake pump status data."""
     now = datetime.now(timezone.utc)
 
+    report_at = now - timedelta(minutes=random.randint(2, 4))
+
     # chart overlay markers spread over the demo window
     suspend_at = now - timedelta(hours=6)
     chart_events = [
@@ -145,7 +147,11 @@ def generate_demo_pump_state() -> dict:
         "lastChargeTime": (now - timedelta(hours=random.randint(6, 36))).isoformat(),
         "lastSiteChange": (now - timedelta(hours=random.randint(12, 60))).isoformat(),
         "cgmSessionStart": (now - timedelta(days=8)).isoformat(),
-        "lastUploadedAt": (now - timedelta(minutes=random.randint(3, 20))).isoformat(),
+        # a fresh upload, as with sugarmate linked: the newest event a few
+        # minutes old, so the demo's iob and pump data read as current
+        "lastUploadedAt": (now - timedelta(minutes=1)).isoformat(),
+        "lastEventUtc": report_at.isoformat(),
+        "latestEventUtc": report_at.isoformat(),
         "lastBolus": {
             "units": round(random.uniform(0.5, 6.0), 2),
             "carbs": random.choice([15, 25, 30, 45, 60, None]),

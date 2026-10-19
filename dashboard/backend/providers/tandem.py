@@ -10,12 +10,30 @@ from .base import PumpProvider, Poller
 
 
 class TandemPumpProvider(PumpProvider):
-    def __init__(self, email: str, password: str):
-        self.mgr = TandemManager(email, password)
+    """signs in with tandem's own sign-in session (session: host -> cookies),
+    or, for a login an older version saved, the email and password."""
+
+    def __init__(self, email: Optional[str] = None, password: Optional[str] = None, *,
+                 region: Optional[str] = None, session: Optional[dict] = None,
+                 on_session: Optional[Callable[[dict], None]] = None):
+        self.mgr = TandemManager(email, password, region=region, session=session, on_session=on_session)
+
+    @property
+    def email(self) -> Optional[str]:
+        return self.mgr.email
+
+    @property
+    def region(self) -> str:
+        return self.mgr.region.id
 
     async def connect(self) -> Optional[dict]:
-        # raises ConnectionError (AuthError for a rejected password)
+        # raises ConnectionError (AuthError for a rejected password or an ended session)
         await asyncio.to_thread(self.mgr.authenticate)
+        return await asyncio.to_thread(self.mgr.fetch_metadata)
+
+    async def complete_sign_in(self, code: str, verifier: str) -> Optional[dict]:
+        """the code from tandem's sign-in page -> tokens, then the profile"""
+        await asyncio.to_thread(self.mgr.complete_sign_in, code, verifier)
         return await asyncio.to_thread(self.mgr.fetch_metadata)
 
     async def get_latest_state(self) -> Optional[dict]:

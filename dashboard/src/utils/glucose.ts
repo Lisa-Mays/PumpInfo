@@ -1,5 +1,7 @@
 import type { GlucoseReading, GlucoseRange, GlucoseZone, PumpStatus } from '../types/glucose';
-import { HISTORY_KEEP_MS, PUMP_DATA_STALE_MS, STALE_READING_MS } from '../config';
+import {
+  HISTORY_KEEP_MS, STALE_READING_MS, expectedUploadIntervalMin, pumpDataStaleMs, tandemMissedAfterMs, uploadOverdueMs,
+} from '../config';
 
 /** Dexcom Share and the pump relay the same physical CGM sample with slightly
  *  different timestamps, so a pump reading this close to a Dexcom one is the
@@ -159,12 +161,29 @@ export function getInsulinLevel(units: number): StatusLevel {
   return 'ok';
 }
 
-/** pump uploads roughly hourly; flag when its data shows uploads have clearly stopped */
-export function getUploadLevel(dataTime: Date): StatusLevel {
-  const hrs = (Date.now() - dataTime.getTime()) / 3600000;
-  if (hrs > 6) return 'danger';
-  if (hrs > 3) return 'warn';
+/** flag when the pump's data shows uploads have stopped, judged against the
+ *  5-minute upload interval (or the learned one, when close to it) */
+export function getUploadLevel(dataTime: Date, intervalMin?: number, now = Date.now()): StatusLevel {
+  const age = now - dataTime.getTime();
+  const limits = uploadOverdueMs(intervalMin);
+  if (age > limits.danger) return 'danger';
+  if (age > limits.warn) return 'warn';
   return 'ok';
+}
+
+/** " ±40 s" / " ±2 min" from how early and late uploads land (seconds), or "" before it is learned */
+export function uploadSpreadText(earlyS?: number | null, lateS?: number | null): string {
+  if (earlyS == null || lateS == null) return '';
+  const s = Math.max(Math.abs(earlyS), Math.abs(lateS));
+  if (s >= 90) return ` ±${Math.round(s / 60)} min`;
+  return ` ±${Math.max(10, Math.round(s / 10) * 10)} s`;
+}
+
+/** "uploads every ~5 min", or "uploads about hourly": the interval the pump limits are judged by */
+export function uploadCadenceText(intervalMin?: number, learning = false): string {
+  if (learning) return 'upload rhythm not learned yet';
+  const i = expectedUploadIntervalMin(intervalMin);
+  return i >= 45 ? 'uploads about hourly' : `uploads every ~${Math.round(i)} min`;
 }
 
 export function formatTimestamp(date: Date): string {
@@ -228,13 +247,78 @@ export function calculateTimeInRange(readings: GlucoseReading[], ranges = DEFAUL
   return Math.round((inRange.length / readings.length) * 100);
 }
 
-/** when the pump's numbers are from: its last reported snapshot, else its last upload */
+/** how current the pump feed is, for its age, colour and dimming: the newest
+ *  event of any type, else the newest iob snapshot (only every 10 min, so it
+ *  read 10-16 min old between snapshots), else the last upload */
 export function pumpDataTime(pump: PumpStatus): Date | null {
-  return pump.dataTime ?? pump.lastUploadTime;
+  return pump.latestEventTime ?? pump.dataTime ?? pump.lastUploadTime;
 }
 
 /** pump values are shown as last known (dimmed) when old or when the live link is down */
 export function isPumpDataStale(pump: PumpStatus, connected: boolean, now = Date.now()): boolean {
   const t = pumpDataTime(pump);
-  return !connected || (t !== null && now - t.getTime() > PUMP_DATA_STALE_MS);
+  return !connected || (t !== null && now - t.getTime() > pumpDataStaleMs(pump.uploadIntervalMinutes));
+}
+
+/** tandem has missed more than two uploads in a row: no new upload (or,
+ *  without an upload time, report) for tandemMissedAfterMs, 17 min at
+ *  5-minute uploads. covers checks that fail and checks that find nothing new */
+export function tandemUpdatesMissed(pump: PumpStatus, tandemConnected: boolean, now = Date.now()): boolean {
+  if (!tandemConnected) return false;
+  const t = pump.lastUploadTime ?? pump.dataTime;
+  return t !== null && now - t.getTime() > tandemMissedAfterMs(pump.uploadIntervalMinutes);
+}
+
+/** how old a value's report is, as a colour: green, yellow, red */
+export type AgeTier = 'fresh' | 'aging' | 'old';
+
+/** up to this many whole minutes a value is fresh (green), then aging (yellow) to the next, then old (red) */
+export const AGE_FRESH_MAX_MIN = 10;
+export const AGE_AGING_MAX_MIN = 15;
+
+export const AGE_TIER_COLORS: Record<AgeTier, string> = {
+  fresh: 'var(--status-ok)',
+  aging: 'var(--status-warn)',
+  old: 'var(--status-danger)',
+};
+
+/** judged on the same whole minutes the screen prints: "10m ago" is still
+ *  green, "11m ago" yellow, "16m ago" red. no time at all is old, so an age
+ *  that can't be shown is never presented as current */
+export function ageTier(at: Date | null | undefined, now = Date.now()): AgeTier {
+  if (!at) return 'old';
+  const minutes = Math.floor(Math.max(0, now - at.getTime()) / 60000);
+  if (minutes <= AGE_FRESH_MAX_MIN) return 'fresh';
+  if (minutes <= AGE_AGING_MAX_MIN) return 'aging';
+  return 'old';
+}
+
+/** when the pump reported the iob on screen. the pump reports iob every 10
+ *  minutes while it is above 0 but only hourly at 0, and again as soon as it
+ *  rises, so an iob of 0 with no bolus since counts as current while the
+ *  pump data is: its age is the pump data's */
+export function iobReportTime(pump: PumpStatus, iob: number | null, lastBolusAt: Date | null): Date | null {
+  const heldAtZero = iob === 0 && pump.dataTime != null
+    && (lastBolusAt == null || lastBolusAt.getTime() <= pump.dataTime.getTime());
+  return heldAtZero ? pumpDataTime(pump) ?? pump.dataTime : pump.dataTime;
+}
+
+/** share of readings in each zone, whole percent; null below MIN_STATS_READINGS */
+export function zoneShares(readings: GlucoseReading[], ranges = DEFAULT_RANGES): Record<GlucoseZone, number> | null {
+  if (readings.length < MIN_STATS_READINGS) return null;
+  const counts: Record<GlucoseZone, number> = { urgentLow: 0, low: 0, inRange: 0, high: 0, urgentHigh: 0 };
+  for (const r of readings) counts[getGlucoseZone(r.value, ranges)]++;
+  const out = { ...counts };
+  for (const z of Object.keys(out) as GlucoseZone[]) out[z] = Math.round((counts[z] / readings.length) * 100);
+  return out;
+}
+
+/** hours of the last 24 that have at least one reading */
+export function coverageHours(readings: GlucoseReading[], now = Date.now()): number {
+  const hours = new Set<number>();
+  for (const r of readings) {
+    const age = now - r.timestamp.getTime();
+    if (age >= 0 && age < 24 * 3600_000) hours.add(Math.floor(age / 3600_000));
+  }
+  return hours.size;
 }

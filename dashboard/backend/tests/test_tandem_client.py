@@ -424,3 +424,107 @@ def test_network_down_is_not_counted_against_tandem(stocked, clock):
     f.get = offline
     assert m.fetch_metadata() is None
     assert m.retry_after() == 0
+
+
+# --- sign-in on tandem's own page ---
+
+from fake_tandem import session_manager  # noqa: E402
+
+
+def test_sign_in_flow_describes_the_page_and_keeps_the_verifier():
+    flow = tc.start_sign_in("US")
+    assert flow["authorizeUrl"].startswith(tc.AUTH + "?client_id=" + tc.CID)
+    assert "state=" + flow["state"] in flow["authorizeUrl"]
+    assert "offline_access" not in flow["authorizeUrl"]
+    assert flow["redirectUri"] == tc.REDIR
+    assert flow["sourceHost"] == "source.tandemdiabetes.com"
+    assert flow["countryCookie"]["value"] == "US"
+    assert len(flow["verifier"]) > 40
+    eu = tc.start_sign_in("eu")
+    assert eu["region"] == "EU" and eu["authorizeUrl"].startswith(tc.REGIONS["EU"].authorize)
+    assert eu["countryCookie"]["value"] == "GB"
+    assert tc.start_sign_in("nowhere")["region"] == "US"
+
+
+def test_cookies_from_the_sign_in_window_are_kept_by_host():
+    got = tc.cookies_from_headers({
+        tc.AUTH: "idsrv=S1; idsrv.session=X; empty=",
+        "https://sso.tandemdiabetes.com/": [{"name": "td_origin_country", "value": "US"}, {"name": "", "value": "x"}],
+        "not a url": "a=b",
+    })
+    assert got == {"tdcservices.tandemdiabetes.com": {"idsrv": "S1", "idsrv.session": "X"},
+                   "sso.tandemdiabetes.com": {"td_origin_country": "US"}}
+
+
+def test_code_from_the_page_signs_in_and_keeps_the_session():
+    f = FakeTandem()
+    saved = []
+    m = session_manager(f, on_session=saved.append)
+    m.complete_sign_in("C1", "verifier")
+    assert m.pumper_id == "P1" and not m.auth_rejected
+    assert saved == [{"tdcservices.tandemdiabetes.com": {"idsrv": "S1"}}]
+    f.counts.clear()
+    m._authorized_get(PUMPER)
+    assert f.counts == {"pumper": 1}
+
+
+def test_saved_session_renews_without_any_password():
+    f = FakeTandem()
+    m = session_manager(f)
+    m.authenticate()  # a fresh launch: no token yet, only the session
+    assert f.counts == {"authorize": 1, "token": 1, "jwks": 1}
+    expire_token(m)
+    f.counts.clear()
+    m._authorized_get(PUMPER)
+    assert f.counts == {"authorize": 1, "token": 1, "pumper": 1}
+    assert "login" not in f.counts
+
+
+def test_ended_session_needs_a_new_sign_in_and_stops_retrying():
+    f = FakeTandem()
+    m = session_manager(f)
+    m.authenticate()
+    f.live_sessions.clear()  # tandem ended the session
+    expire_token(m)
+    with pytest.raises(AuthError) as e:
+        m.authenticate()
+    assert str(e.value) == tc.SESSION_ENDED_MESSAGE
+    assert m.auth_rejected and m.auth_retry_at is None
+
+
+def test_requests_say_they_come_from_pumpdash():
+    f = FakeTandem()
+    m = session_manager(f)
+    m.authenticate()
+    assert f.user_agents and all(ua.startswith("PumpDash/") for ua in f.user_agents)
+
+
+def test_password_login_from_an_older_version_hands_over_its_session():
+    f = FakeTandem()
+    saved = []
+    m = manager(f)
+    m._on_session = saved.append
+    f.cookies.set("idsrv", "S9", domain="tdcservices.tandemdiabetes.com", path="/")
+    f.live_sessions.add("S9")
+    m.authenticate()
+    assert saved == [{"tdcservices.tandemdiabetes.com": {"idsrv": "S9"}}]
+
+
+def test_eu_data_comes_from_the_eu_source():
+    m = tc.TandemManager(region="EU")
+    assert m.region.source == "https://source.eu.tandemdiabetes.com"
+    assert tc._endpoint_kind("https://source.eu.tandemdiabetes.com/api/reports/bff/pump-logs/x") == "events"
+    assert tc._endpoint_kind("https://source.eu.tandemdiabetes.com/api/reports/bff/pumper/P1") == "profile"
+
+
+def test_a_closed_manager_keeps_no_session():
+    # a renewal still running when the user signs out must not save the session back
+    f = FakeTandem()
+    saved = []
+    m = session_manager(f, on_session=saved.append)
+    m.close()
+    expire_token(m)
+    f.cookies.set("idsrv", "S2", domain="tdcservices.tandemdiabetes.com", path="/")
+    f.live_sessions.add("S2")
+    m.authenticate()
+    assert saved == []

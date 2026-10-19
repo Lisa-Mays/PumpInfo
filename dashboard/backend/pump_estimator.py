@@ -1,8 +1,13 @@
 """
 real-time pump state estimator.
-projects iob and insulin remaining forward between tandem uploads
-using tidepool/loopkit exponential curve (DIA=300min, peak=75min).
-snaps back to ground truth when real data arrives.
+
+iob is never estimated: it is the pump's own number at any age, and the
+dashboard says how old it is. insulin remaining is shown as reported while
+the newest report is ESTIMATE_AFTER_MINUTES old or less; past that it is run
+forward at the current basal rate (less any running extended bolus) and
+marked estimated. it snaps back to the pump's number when real data arrives.
+
+the loopkit curve below is kept for the tests and the demo.
 """
 
 import math
@@ -12,6 +17,10 @@ from typing import Optional
 
 DIA_MINUTES = 300.0
 PEAK_ACTIVITY_TIME = 75.0
+
+# up to this old, the pump's own numbers are shown; only older reports are
+# projected forward and marked estimated
+ESTIMATE_AFTER_MINUTES = 10.0
 
 
 def percent_effect_remaining(time_min, action_duration=DIA_MINUTES, peak_activity_time=PEAK_ACTIVITY_TIME):
@@ -30,37 +39,11 @@ def percent_effect_remaining(time_min, action_duration=DIA_MINUTES, peak_activit
                                - time_min / tau - 1) * math.exp(-time_min / tau) + 1)
 
 
-def _calculate_bolus_iob(boluses: list, at_time: datetime) -> float:
-    """iob from boluses, each decayed individually from its delivery time."""
-    total_iob = 0.0
-    for bolus in boluses:
-        delivered_at = _parse(bolus.get("timestamp"))
-        units = bolus.get("units") or 0
-        if delivered_at is None or units <= 0:
-            continue
-        age_minutes = max(0.0, (at_time - delivered_at).total_seconds() / 60)
-        total_iob += units * percent_effect_remaining(age_minutes)
-    return total_iob
-
-
 def _parse(ts: Optional[str]) -> Optional[datetime]:
     try:
         return datetime.fromisoformat(ts) if ts else None
     except (ValueError, TypeError):
         return None
-
-
-def _after_snapshot(bolus: dict, last_ts: datetime) -> bool:
-    """true when the pump's iob snapshot does not include this bolus yet.
-    extraction marks it by log order; states without the mark fall back to
-    comparing times."""
-    flag = bolus.get("afterSnapshot")
-    if flag is not None:
-        return bool(flag)
-    if bolus.get("type") == "extended":
-        return False
-    delivered_at = _parse(bolus.get("timestamp"))
-    return delivered_at is not None and delivered_at > last_ts
 
 
 def _pump_now(last_ts: Optional[datetime], last_utc: Optional[datetime], now: datetime) -> datetime:
@@ -99,51 +82,23 @@ def estimate_pump_state(pump_state: dict, now: Optional[datetime] = None) -> dic
     # a pump clock ahead of the pc, with no utc time to correct it, would make this negative
     elapsed_minutes = max(0.0, (pump_now - last_ts).total_seconds() / 60)
 
-    pump_iob = pump_state.get("iob")
-    recent_boluses = pump_state.get("recentBoluses") or []
-    active_ext = pump_state.get("activeExtendedBolus")
+    # a recent report: show what the pump said, not a projection
+    if elapsed_minutes <= ESTIMATE_AFTER_MINUTES:
+        result["dataAgeMinutes"] = round(elapsed_minutes, 1)
+        return result
 
+    # iob is always the pump's own number, exactly as it last reported it,
+    # never projected: the dashboard colours it by the report's age instead
+    # (green to 10 minutes, yellow to 15, red after), as the phone app does
+    result["iobEstimated"] = False
+
+    active_ext = pump_state.get("activeExtendedBolus")
     # ignore stale extended boluses (missing timestamp or older than 8h);
     # a real extended bolus would have completed long before that
     if active_ext:
         ext_ts = _parse(active_ext.get("timestamp"))
         if ext_ts is None or (pump_now - ext_ts).total_seconds() / 60 > 8 * 60:
             active_ext = None
-
-    # the pump logs iob only with event 81 (about every 10 min) but uploads
-    # hourly, so a bolus delivered after the last 81 is not in pump_iob yet
-    after = [b for b in recent_boluses if _after_snapshot(b, last_ts)]
-    before = [b for b in recent_boluses if not _after_snapshot(b, last_ts)]
-
-    if pump_iob is not None:
-        # the pump's iob includes insulin from control-iq elevated basal, not
-        # just boluses. split it: the bolus part decays on the curve, the
-        # remainder is basal-driven and control-iq actively maintains it, so
-        # hold it flat while basal is running. decaying the whole number at
-        # the tail speed of an old bolus collapses iob to near zero while the
-        # pump itself reports it rising.
-        bolus_iob_at_data = _calculate_bolus_iob(before, last_ts)
-        bolus_iob_now = _calculate_bolus_iob(before, pump_now)
-
-        basal_component = max(0.0, pump_iob - bolus_iob_at_data)
-        if bolus_iob_at_data > pump_iob:
-            # the curve gives more bolus iob than the pump reported; scale the
-            # projection down so it never exceeds the pump's own number
-            bolus_iob_now *= pump_iob / bolus_iob_at_data
-
-        # while suspended (commanded rate 0) nothing replenishes basal iob,
-        # so let that part decay on the curve too
-        if pump_state.get("currentBasalRate") == 0.0:
-            basal_component *= percent_effect_remaining(elapsed_minutes)
-
-        estimated_iob = basal_component + bolus_iob_now + _calculate_bolus_iob(after, pump_now)
-
-        # active extended bolus: add the full amount (being delivered now)
-        if active_ext:
-            estimated_iob += active_ext.get("units", 0)
-
-        result["iob"] = round(max(0.0, estimated_iob), 2)
-        result["iobEstimated"] = True
 
     remaining = pump_state.get("insulinRemaining")
     # currentBasalRate (control-iq commanded rate, event 279, 0.0 while

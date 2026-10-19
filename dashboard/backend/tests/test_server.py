@@ -90,6 +90,31 @@ def test_pump_payload_is_estimated_once(monkeypatch):
     assert out["iobEstimated"] and calls == [raw] and "iobEstimated" not in raw
 
 
+def test_pump_payload_carries_the_learned_upload_interval(monkeypatch):
+    class Pump:
+        def estimate(self, raw):
+            return dict(raw)
+
+    class Poller:
+        interval = None
+
+        def learned_interval(self):
+            return self.interval
+
+    poller = Poller()
+    monkeypatch.setattr(server, "pump", Pump())
+    monkeypatch.setattr(server, "cgm", None)
+    monkeypatch.setattr(server, "pump_poller", poller)
+    assert "uploadIntervalMinutes" not in server._pump_payload({"iob": 1.0})
+    poller.interval = 300.0
+    assert server._pump_payload({"iob": 1.0})["uploadIntervalMinutes"] == 5.0
+    poller.interval = 3612.0
+    assert server._pump_payload({"iob": 1.0})["uploadIntervalMinutes"] == 60.2
+    assert "uploadRhythmLearning" not in server._pump_payload({"iob": 1.0})
+    poller.rhythm_learning = lambda: True
+    assert server._pump_payload({"iob": 1.0})["uploadRhythmLearning"] is True
+
+
 def test_tandem_disconnect_completes_when_close_fails(client, monkeypatch):
     class BrokenPump:
         def close(self):
@@ -300,3 +325,101 @@ def test_poller_starts_after_the_first_fetch(monkeypatch):
     monkeypatch.setattr(server, "pump_poller", None)
     asyncio.run(server._activate_pump(Pump()))
     assert order == ["fetch", "poller"]
+
+
+def test_health_lists_accounts_and_updates(client):
+    body = client.get("/health").json()
+    assert body["demo"] is True and body["demoForced"] is True
+    assert set(body["accounts"]) == {"tandem", "dexcom"}
+    assert body["updates"] == {}
+
+
+def test_account_changes_are_refused_in_demo_mode(client):
+    assert client.post("/tandem/auth/start", json={"region": "US"}).status_code == 409
+    assert client.post("/tandem/signout").status_code == 409
+    assert client.post("/dexcom/signout").status_code == 409
+    assert client.post("/dexcom/connect", json={"username": "u", "password": "p"}).status_code == 409
+
+
+def test_forced_demo_cannot_be_turned_off(client):
+    assert client.post("/demo", json={"enabled": False}).json() == {"demo": True, "forced": True}
+
+
+def test_delete_all_data_in_forced_demo_leaves_the_keychain_alone(client, monkeypatch):
+    forgot = []
+    monkeypatch.setattr(server.secure_creds, "forget_all", lambda: forgot.append(1) or True)
+    server.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    stray = server.DATA_DIR / "tandem_upload_log.jsonl"
+    stray.write_text("{}\n")
+    body = client.delete("/data").json()
+    assert body["status"] == "deleted" and forgot == []
+    assert not stray.exists()
+    assert server.pump is not None  # the demo comes straight back
+
+
+def test_sign_in_on_tandems_page_end_to_end(client, monkeypatch):
+    """start hands out the page without the verifier; complete exchanges the
+    code with it, keeps the session and replaces any saved password"""
+    saved, cleared, activated = [], [], []
+
+    class Mgr:
+        email = "e@x"
+
+        def session_cookies(self):
+            return {"tdcservices.tandemdiabetes.com": {"idsrv": "S1"}}
+
+    class Provider:
+        mgr = Mgr()
+        email = "e@x"
+
+        async def complete_sign_in(self, code, verifier):
+            assert code == "C1" and verifier == flow_verifier[0]
+            return {"lastUploadedAt": "x"}
+
+    def create(demo, *a, **kw):
+        assert not demo and kw["region"] == "US"
+        assert kw["session"] == {"tdcservices.tandemdiabetes.com": {"idsrv": "S1"}}
+        return Provider()
+
+    async def activate(provider):
+        activated.append(provider)
+
+    monkeypatch.setattr(server, "_demo", False)
+    monkeypatch.setattr(server, "create_pump_provider", create)
+    monkeypatch.setattr(server, "_activate_pump", activate)
+    monkeypatch.setattr(server.secure_creds, "save_tandem_session", lambda *a: saved.append(a))
+    monkeypatch.setattr(server.secure_creds, "clear_tandem_creds", lambda: cleared.append(1))
+    flow = client.post("/tandem/auth/start", json={"region": "US"}).json()
+    assert "verifier" not in flow and flow["state"] in server._sign_ins
+    flow_verifier = [server._sign_ins[flow["state"]]["verifier"]]
+    resp = client.post("/tandem/auth/complete", json={
+        "state": flow["state"], "code": "C1", "cookies": {flow["cookieUrls"][0]: "idsrv=S1"}})
+    assert resp.status_code == 200 and resp.json()["email"] == "e@x"
+    assert saved and saved[0][0] == "US" and cleared == [1] and len(activated) == 1
+    assert server._accounts["tandem"] == {"email": "e@x", "region": "US"}
+    # the same sign-in can't be completed twice
+    again = client.post("/tandem/auth/complete", json={"state": flow["state"], "code": "C1"})
+    assert again.status_code == 400
+    server._accounts["tandem"] = None
+
+
+def test_a_session_from_before_a_sign_out_is_never_saved(monkeypatch):
+    saved = []
+    monkeypatch.setattr(server.secure_creds, "save_tandem_session", lambda *a: saved.append(a))
+
+    class Mgr:
+        email = "e@x"
+        password = None
+        _on_session = None
+
+    class Provider:
+        mgr = Mgr()
+
+    p = Provider()
+    server._keep_session(p, "US")
+    p.mgr._on_session({"h": {"a": "b"}})
+    assert len(saved) == 1
+    server._forget_sessions()
+    p.mgr._on_session({"h": {"a": "c"}})
+    assert len(saved) == 1
+    server._accounts["tandem"] = None

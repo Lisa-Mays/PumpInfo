@@ -1,7 +1,9 @@
 """
 pumpdash backend. fastapi plus one websocket that pushes glucose and pump
-data to the dashboard. --demo (or PUMPDASH_DEMO=1) runs on simulated data.
-credentials live in the os keychain.
+data to the dashboard. demo mode runs on simulated data: a setting the app
+turns on and off (POST /demo), or forced with --demo / PUMPDASH_DEMO=1.
+sign-ins live in the os keychain: dexcom's password, and for tandem the
+session from tandem's own sign-in page (never a tandem password).
 
 the server only talks to the CGMProvider and PumpProvider interfaces
 (providers/); dexcom share, tandem source and the demo simulator implement them.
@@ -26,9 +28,10 @@ import logging.handlers
 import re
 import stat
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -44,10 +47,38 @@ from providers import (
     create_cgm_provider, create_pump_provider,
 )
 from tandem_poller import TandemPoller, DATA_DIR  # pattern summary before connect
+from tandem_client import cookies_from_headers, start_sign_in
 import secure_creds
 
 
-DEMO_MODE = "--demo" in sys.argv or os.environ.get("PUMPDASH_DEMO") == "1"
+# forced by --demo or PUMPDASH_DEMO=1 (development, ci); otherwise demo mode
+# is the app's setting, kept in APP_STATE across launches
+DEMO_FORCED = "--demo" in sys.argv or os.environ.get("PUMPDASH_DEMO") == "1"
+APP_STATE = DATA_DIR / "app_state.json"
+
+
+def _read_app_state() -> dict:
+    try:
+        state = json.loads(APP_STATE.read_text(encoding="utf-8"))
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_app_state(**changes) -> None:
+    state = {**_read_app_state(), **changes}
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        APP_STATE.write_text(json.dumps(state), encoding="utf-8")
+    except OSError as e:
+        logging.getLogger("pumpdash").warning(f"[State] Could not save app state: {e}")
+
+
+_demo = DEMO_FORCED or _read_app_state().get("demo") is True
+
+
+def demo_on() -> bool:
+    return _demo
 DEBUG_ENDPOINTS = os.environ.get("PUMPDASH_DEBUG") == "1"
 # per-launch secret from the desktop shell; unset (no check) when run by hand
 API_TOKEN = os.environ.get("PUMPDASH_TOKEN") or None
@@ -207,6 +238,20 @@ _background_tasks: set = set()
 _autoconnects: dict[str, asyncio.Task] = {}
 # the saved password was refused at startup, so no provider was installed
 _startup_rejected = {"dexcom": False, "tandem": False}
+# sign-ins on tandem's own page that have started but not finished, by state
+_sign_ins: dict[str, dict] = {}
+SIGN_IN_TTL_SECONDS = 15 * 60
+MAX_PENDING_SIGN_INS = 4
+# who is signed in, for settings: read from the keychain at start and kept
+# current on every change, so /health never reads the keychain
+_accounts: dict = {"tandem": None, "dexcom": None}
+# demo on/off, delete all data and finishing a tandem sign-in run one at a time
+_switch_lock = asyncio.Lock()
+# raised on every sign-out and delete: a sign-in session a provider made
+# before that is never saved after it
+_session_gen = 0
+# the tandem provider an auto-connect is signing in, closed if it is cancelled
+_connecting: dict = {}
 
 
 def _track_task(task):
@@ -236,9 +281,22 @@ class DexcomCreds(BaseModel):
     region: Literal["us", "ous", "jp"] = "us"
 
 
-class TandemCreds(BaseModel):
-    email: str = Field(min_length=1, max_length=256)
-    password: str = Field(min_length=1, max_length=256)
+class SignInStart(BaseModel):
+    region: Literal["US", "EU"] = "US"
+
+
+CookieList = list[dict[str, str]]
+
+
+class SignInComplete(BaseModel):
+    state: str = Field(min_length=1, max_length=512)
+    code: str = Field(min_length=1, max_length=4096)
+    # cookie url -> "a=1; b=2", or the cookies as [{"name", "value"}]
+    cookies: dict[str, Union[str, CookieList]] = Field(default_factory=dict, max_length=16)
+
+
+class DemoSwitch(BaseModel):
+    enabled: bool
 
 
 # same as STALE_READING_MS in the dashboard, so pump backup readings arrive
@@ -285,7 +343,35 @@ def _pump_payload(raw: Optional[dict]) -> Optional[dict]:
     except Exception as e:
         log.warning(f"[Pump] Estimate failed, sending the last reported values: {e}")
         estimated = raw
-    return _strip_cgm_if_healthy(estimated)
+    out = _strip_cgm_if_healthy(estimated)
+    interval = _learned_upload_interval()
+    if out and interval:
+        # the dashboard scales its stale and overdue limits to this
+        out = {**out, "uploadIntervalMinutes": round(interval / 60, 1)}
+        if _upload_rhythm_learning():
+            out["uploadRhythmLearning"] = True
+    return out
+
+
+def _upload_rhythm_learning() -> bool:
+    """the poller has seen no upload gap yet (its interval is a placeholder)."""
+    learning = getattr(pump_poller, "rhythm_learning", None)
+    try:
+        return bool(learning()) if learning else False
+    except Exception:
+        return False
+
+
+def _learned_upload_interval() -> Optional[float]:
+    """seconds between the pump's uploads as the poller has learned them, or
+    None before it knows (or for a poller without a rhythm, like the demo)."""
+    learned = getattr(pump_poller, "learned_interval", None)
+    if learned is None:
+        return None
+    try:
+        return learned()
+    except Exception:
+        return None
 
 
 async def _send(ws: WebSocket, message: dict) -> bool:
@@ -313,7 +399,7 @@ async def broadcast(message: dict):
 
 async def _pump_tick():
     """re-send the pump estimate every minute so iob and insulin remaining
-    keep moving between hourly uploads, whether or not dexcom is updating."""
+    keep moving between uploads, whether or not dexcom is updating."""
     while True:
         await asyncio.sleep(PUMP_TICK_SECONDS)
         try:
@@ -352,45 +438,103 @@ async def _activate_pump(provider: PumpProvider) -> Optional[dict]:
     return pump_data
 
 
+def _rejected() -> dict:
+    """the saved password was refused (dexcom), or tandem ended the sign-in
+    session, and polling stopped"""
+    return {
+        "dexcom": bool(cgm.auth_rejected) if cgm is not None else _startup_rejected["dexcom"],
+        "tandem": bool(pump.auth_rejected) if pump is not None else _startup_rejected["tandem"],
+    }
+
+
+def _updates() -> dict:
+    """when tandem was last checked and will be next, for settings > updates"""
+    out: dict = {}
+    schedule = getattr(pump_poller, "schedule", None)
+    if schedule:
+        try:
+            out.update(schedule())
+        except Exception:
+            pass
+    interval = _learned_upload_interval()
+    if interval:
+        out["uploadIntervalMinutes"] = round(interval / 60, 1)
+        out["uploadRhythmLearning"] = _upload_rhythm_learning()
+    return out
+
+
 @app.get("/health")
 def health():
-    saved = secure_creds.has_saved_creds() if not DEMO_MODE else {"dexcom": True, "tandem": True}
+    rejected = _rejected()
+    tandem_saved = _accounts["tandem"] is not None
+    dexcom_saved = _accounts["dexcom"] is not None
     return {
-        "status": "ok", "demo": DEMO_MODE,
+        "status": "ok", "demo": demo_on(), "demoForced": DEMO_FORCED,
         "dexcom": cgm is not None,
         "tandem": pump is not None,
         "tandem_poller": pump_poller is not None,
-        "saved_creds": saved,
-        # the saved password was refused mid-session and polling stopped
-        "rejected": {
-            "dexcom": cgm.auth_rejected if cgm is not None else _startup_rejected["dexcom"],
-            "tandem": pump.auth_rejected if pump is not None else _startup_rejected["tandem"],
+        "saved_creds": {"dexcom": True, "tandem": True} if demo_on() else {"dexcom": dexcom_saved, "tandem": tandem_saved},
+        "rejected": rejected,
+        # names are left out while demo mode is on
+        "accounts": {
+            "tandem": None if not tandem_saved else {
+                "email": None if demo_on() else _accounts["tandem"].get("email"),
+                "region": _accounts["tandem"].get("region", "US"),
+                "needsSignIn": not demo_on() and rejected["tandem"],
+            },
+            "dexcom": None if not dexcom_saved else {
+                "username": None if demo_on() else _accounts["dexcom"].get("username"),
+                "region": _accounts["dexcom"].get("region", "us"),
+                "needsSignIn": not demo_on() and rejected["dexcom"],
+            },
         },
+        "updates": {} if demo_on() else _updates(),
     }
+
+
+def _refresh_accounts() -> None:
+    """re-read who is signed in from the keychain (a thread: keyring blocks)"""
+    session = secure_creds.load_tandem_session()
+    legacy = None if session else secure_creds.load_tandem_creds()
+    if session:
+        _accounts["tandem"] = {"email": session.get("email"), "region": session.get("region", "US")}
+    elif legacy:
+        _accounts["tandem"] = {"email": legacy.get("email"), "region": "US"}
+    else:
+        _accounts["tandem"] = None
+    dexcom = secure_creds.load_dexcom_creds()
+    _accounts["dexcom"] = {"username": dexcom["username"], "region": dexcom.get("region", "us")} if dexcom else None
+
+
+def _demo_refused():
+    if demo_on():
+        raise HTTPException(status_code=409, detail="Turn off Demo Mode in Settings to change accounts.")
 
 
 @app.post("/dexcom/connect")
 async def dexcom_connect(creds: DexcomCreds):
     global cgm
+    _demo_refused()
     try:
-        provider = create_cgm_provider(DEMO_MODE, creds.username, creds.password, creds.region)
+        provider = create_cgm_provider(False, creds.username, creds.password, creds.region)
         await provider.connect()
     except ConnectionError as e:
         raise HTTPException(status_code=401, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=401, detail=f"Could not connect to Dexcom: {e}")
 
-    if not DEMO_MODE:
-        try:
-            await asyncio.to_thread(secure_creds.save_dexcom_creds, creds.username, creds.password, creds.region)
-        except Exception as e:
-            log.warning(f"[Dexcom] Could not save credentials to keychain: {e}")
+    try:
+        await asyncio.to_thread(secure_creds.save_dexcom_creds, creds.username, creds.password, creds.region)
+    except Exception as e:
+        log.warning(f"[Dexcom] Could not save credentials to keychain: {e}")
+    _accounts["dexcom"] = {"username": creds.username, "region": creds.region}
+    _cancel_autoconnect("dexcom")
 
     if cgm:
         cgm.stop()
     cgm = provider
     cgm.start(callback=broadcast)
-    return {"status": "connected", "demo": True} if DEMO_MODE else {"status": "connected"}
+    return {"status": "connected"}
 
 
 def _cancel_autoconnect(name: str) -> None:
@@ -398,6 +542,15 @@ def _cancel_autoconnect(name: str) -> None:
     task = _autoconnects.pop(name, None)
     if task:
         task.cancel()
+    # its sign-in may still be running in a worker thread; closed, it keeps nothing
+    provider = _connecting.pop(name, None)
+    if provider is not None:
+        _close_pump(provider)
+
+
+def _forget_sessions() -> None:
+    global _session_gen
+    _session_gen += 1
 
 
 @app.post("/dexcom/disconnect")
@@ -410,6 +563,21 @@ async def dexcom_disconnect():
     return {"status": "disconnected"}
 
 
+@app.post("/dexcom/signout")
+async def dexcom_signout():
+    """stop the dexcom feed and forget the dexcom sign-in. the pump's readings
+    take over as the glucose source."""
+    _demo_refused()
+    await dexcom_disconnect()
+    _accounts["dexcom"] = None
+    try:
+        await asyncio.to_thread(secure_creds.clear_dexcom_creds)
+    except Exception as e:
+        log.warning(f"[Dexcom] Could not remove the saved sign-in: {e}")
+        raise HTTPException(status_code=500, detail=f"Signed out, but the Dexcom sign-in could not be removed, so PumpDash signs in with it again at next start. {secure_creds.removal_hint()}")
+    return {"status": "signed_out"}
+
+
 @app.post("/dexcom/history")
 async def dexcom_history(hours: int = 3):
     """the history goes out over the websocket; the response only counts it."""
@@ -417,33 +585,87 @@ async def dexcom_history(hours: int = 3):
         return {"status": "disconnected"}
 
     hours = max(1, min(hours, 24))
-    state = await cgm.get_history_state(hours)
+    provider = cgm
+    state = await provider.get_history_state(hours)
+    if cgm is not provider:
+        return {"status": "replaced"}  # demo switched or signed out meanwhile
 
     await broadcast({"type": "glucose_update", "data": state})
     return {"status": "ok", "readings": len(state.get("history", []))}
 
 
-@app.post("/tandem/connect")
-async def tandem_connect(creds: TandemCreds):
-    async with _pump_init_lock:
+def _keep_session(provider, region: str, migrating: bool = False) -> None:
+    """keep the provider's sign-in session in the keychain whenever it changes.
+    migrating: a login an older version saved with a password; once it has a
+    session, the password is deleted and never sent again."""
+    mgr = provider.mgr
+    gen = _session_gen
+
+    def save(cookies: dict) -> None:
+        if gen != _session_gen:
+            return  # signed out or deleted since this provider signed in
+        secure_creds.save_tandem_session(region, cookies, mgr.email)
+        _accounts["tandem"] = {"email": mgr.email, "region": region}
+        if migrating and mgr.password:
+            secure_creds.clear_tandem_creds()
+            mgr.password = None
+            log.info("[Tandem] Saved password replaced by the sign-in session")
+
+    mgr._on_session = save
+
+
+def _prune_sign_ins() -> None:
+    now = time.monotonic()
+    for state in [k for k, v in _sign_ins.items() if now - v["at"] > SIGN_IN_TTL_SECONDS]:
+        _sign_ins.pop(state, None)
+    while len(_sign_ins) >= MAX_PENDING_SIGN_INS:
+        _sign_ins.pop(next(iter(_sign_ins)))
+
+
+@app.post("/tandem/auth/start")
+async def tandem_auth_start(body: SignInStart):
+    """a sign-in on tandem's own page: the shell's sign-in window loads
+    authorizeUrl, the user signs in there, and /tandem/auth/complete gets
+    the code from the redirect. the pkce verifier never leaves the backend."""
+    _demo_refused()
+    _prune_sign_ins()
+    flow = start_sign_in(body.region)
+    _sign_ins[flow["state"]] = {"region": flow["region"], "verifier": flow.pop("verifier"), "at": time.monotonic()}
+    return flow
+
+
+@app.post("/tandem/auth/complete")
+async def tandem_auth_complete(body: SignInComplete):
+    _demo_refused()
+    _prune_sign_ins()
+    flow = _sign_ins.pop(body.state, None)
+    if flow is None:
+        raise HTTPException(status_code=400, detail="That sign-in has expired. Sign in to Tandem again.")
+    cookies = cookies_from_headers(body.cookies)
+    if not cookies:
+        log.warning("[Tandem] Sign-in finished without session cookies; renewal will need a new sign-in")
+    region = flow["region"]
+    # one at a time with delete all data and demo mode, so neither can land
+    # between the sign-in and keeping it
+    async with _switch_lock, _pump_init_lock:
+        _demo_refused()
+        provider = create_pump_provider(False, region=region, session=cookies)
         try:
-            provider = create_pump_provider(DEMO_MODE, creds.email, creds.password)
-            meta = await provider.connect()
+            meta = await provider.complete_sign_in(body.code, flow["verifier"])
         except ConnectionError as e:
             raise HTTPException(status_code=401, detail=str(e))
         except Exception as e:
-            raise HTTPException(status_code=401, detail=f"Could not connect to Tandem: {e}")
-
-        if not DEMO_MODE:
-            try:
-                await asyncio.to_thread(secure_creds.save_tandem_creds, creds.email, creds.password)
-            except Exception as e:
-                log.warning(f"[Tandem] Could not save credentials to keychain: {e}")
-
+            raise HTTPException(status_code=401, detail=f"Could not finish signing in to Tandem: {e}")
+        _cancel_autoconnect("tandem")
+        try:
+            await asyncio.to_thread(secure_creds.save_tandem_session, region, provider.mgr.session_cookies(), provider.email)
+            await asyncio.to_thread(secure_creds.clear_tandem_creds)
+        except Exception as e:
+            log.warning(f"[Tandem] Could not save the sign-in session to keychain: {e}")
+        _accounts["tandem"] = {"email": provider.email, "region": region}
+        _keep_session(provider, region)
         await _activate_pump(provider)
-        if DEMO_MODE:
-            return {"status": "connected", "demo": True}
-        return {"status": "connected", "metadata": meta}
+    return {"status": "connected", "email": provider.email, "region": region, "metadata": meta}
 
 
 @app.post("/tandem/disconnect")
@@ -458,6 +680,150 @@ async def tandem_disconnect():
             _close_pump(pump)
             pump = None
     return {"status": "disconnected"}
+
+
+@app.post("/tandem/signout")
+async def tandem_signout():
+    """stop the pump feed and forget tandem's sign-in session"""
+    _demo_refused()
+    _forget_sessions()
+    await tandem_disconnect()
+    # signed out here either way; the keychain may still hold it
+    _accounts["tandem"] = None
+    try:
+        await asyncio.to_thread(secure_creds.clear_tandem)
+    except Exception as e:
+        log.warning(f"[Tandem] Could not remove the saved sign-in: {e}")
+        raise HTTPException(status_code=500, detail=f"Signed out, but the Tandem sign-in could not be removed, so PumpDash signs in with it again at next start. {secure_creds.removal_hint()}")
+    return {"status": "signed_out"}
+
+
+@app.post("/tandem/resume")
+async def tandem_resume():
+    """the window came back: a poller paused after repeated failures checks again"""
+    resume = getattr(pump_poller, "resume_if_paused", None)
+    return {"resumed": bool(resume()) if resume else False}
+
+
+async def _stop_feeds() -> None:
+    """stop both feeds and any pending auto-connects; saved sign-ins stay"""
+    global cgm, pump, pump_poller
+    for name in ("dexcom", "tandem"):
+        _cancel_autoconnect(name)
+    async with _pump_init_lock:
+        if pump_poller:
+            pump_poller.stop()
+            pump_poller = None
+        if pump:
+            _close_pump(pump)
+            pump = None
+    if cgm:
+        cgm.stop()
+        cgm = None
+
+
+async def _start_demo() -> None:
+    global cgm
+    cgm = create_cgm_provider(demo=True)
+    cgm.start(callback=broadcast)
+    async with _pump_init_lock:
+        provider = create_pump_provider(demo=True)
+        await provider.connect()
+        await _activate_pump(provider)
+
+
+def _start_autoconnects() -> None:
+    """both in the background, so the server answers immediately and a slow
+    or failing service never blocks the other"""
+    _autoconnects["dexcom"] = _track_task(asyncio.ensure_future(_connect_with_retry("Dexcom", _autoconnect_dexcom)))
+    _autoconnects["tandem"] = _track_task(asyncio.ensure_future(_connect_with_retry("Tandem", _autoconnect_tandem)))
+
+
+@app.post("/demo")
+async def set_demo(body: DemoSwitch):
+    """demo mode on: sample data, no request to tandem or dexcom, account
+    changes refused. the real sign-ins stay in the keychain untouched and
+    sign in again when it is turned off."""
+    global _demo
+    if DEMO_FORCED:
+        return {"demo": True, "forced": True}
+    async with _switch_lock:
+        if body.enabled != _demo:
+            await _stop_feeds()
+            _demo = body.enabled
+            _write_app_state(demo=_demo)
+            _startup_rejected.update(dexcom=False, tandem=False)
+            log.info(f"[Demo] Demo mode {'on' if _demo else 'off'}")
+            await broadcast({"type": "reset", "data": {"demo": _demo}})
+            if _demo:
+                await _start_demo()
+            else:
+                _start_autoconnects()
+    return {"demo": _demo}
+
+
+def _erase_data_dir() -> bool:
+    """everything pumpdash keeps in its data folder: the upload log, app
+    state and old logs. the log being written is emptied instead, since it
+    is open. False if anything could not be removed."""
+    ok = True
+    active = {str(LOG_PATH)} if LOG_PATH else set()
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.FileHandler) and handler.baseFilename in active:
+            handler.acquire()
+            try:
+                if handler.stream:
+                    handler.stream.seek(0)
+                    handler.stream.truncate()
+            except OSError:
+                ok = False
+            finally:
+                handler.release()
+    if not DATA_DIR.exists():
+        return ok
+    for path in DATA_DIR.iterdir():
+        if str(path) in active:
+            continue
+        try:
+            if path.is_dir():
+                import shutil
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except OSError as e:
+            log.warning(f"[Data] Could not remove {path.name}: {e}")
+            ok = False
+    return ok
+
+
+@app.delete("/data")
+async def delete_all_data():
+    """sign out of tandem and dexcom, forget both sign-ins, turn demo mode
+    off and erase everything in the data folder. the app clears its own
+    settings; together that is a new install."""
+    global _demo
+    async with _switch_lock:
+        _forget_sessions()
+        await _stop_feeds()
+        kept_ok = True
+        if not DEMO_FORCED:  # a forced demo (development) never touches the real keychain
+            kept_ok = await asyncio.to_thread(secure_creds.forget_all)
+            _accounts.update(tandem=None, dexcom=None)
+        _demo = DEMO_FORCED
+        _sign_ins.clear()
+        _startup_rejected.update(dexcom=False, tandem=False)
+        erased = await asyncio.to_thread(_erase_data_dir)
+        log.info("[Data] All data deleted" + ("" if kept_ok and erased else " (some items could not be removed)"))
+        await broadcast({"type": "reset", "data": {"demo": _demo}})
+        if _demo:
+            await _start_demo()
+    result = {"status": "deleted" if kept_ok and erased else "partial", "keychain": kept_ok, "files": erased}
+    if not kept_ok:
+        result["keychainHint"] = secure_creds.removal_hint()
+    if not erased and secure_creds.is_packaged():
+        # the store build's data folder is inside the package, out of reach in explorer
+        result["filesHint"] = "Close PumpDash and try again, or uninstall it, which removes them."
+    return result
 
 
 @app.get("/tandem/patterns")
@@ -580,8 +946,9 @@ async def shutdown_server():
 @app.delete("/credentials")
 def clear_credentials():
     # demo mode never saved any, and must not touch the real ones
-    if not DEMO_MODE:
+    if not demo_on():
         secure_creds.clear_all()
+        _accounts.update(tandem=None, dexcom=None)
     return {"status": "cleared"}
 
 
@@ -602,9 +969,12 @@ async def websocket_endpoint(ws: WebSocket):
             await ws.send_json({"type": "pump_update", "data": _pump_payload(pump_data)})
         elif pump:
             # the first pump fetch may still be running; try once more shortly
+            provider = pump
+
             async def retry_pump():
                 await asyncio.sleep(5)
-                pd = await pump.get_latest_state() if pump else None
+                # not from a provider demo mode or a sign-out has replaced since
+                pd = await provider.get_latest_state() if pump is provider else None
                 if pd and ws in connected_clients:
                     await _send(ws, {"type": "pump_update", "data": _pump_payload(pd)})
             _track_task(asyncio.ensure_future(retry_pump()))
@@ -658,36 +1028,45 @@ async def _autoconnect_dexcom():
 
 
 async def _autoconnect_tandem():
-    creds = await asyncio.to_thread(secure_creds.load_tandem_creds)
+    session = await asyncio.to_thread(secure_creds.load_tandem_session)
+    legacy = None if session else await asyncio.to_thread(secure_creds.load_tandem_creds)
     async with _pump_init_lock:
-        if not creds or pump is not None:
+        if not (session or legacy) or pump is not None:
             return
-        provider = create_pump_provider(False, creds["email"], creds["password"])
-        await provider.connect()
+        if session:
+            region = session["region"]
+            provider = create_pump_provider(False, session.get("email") or "", region=region, session=session["cookies"])
+            _keep_session(provider, region)
+        else:
+            # saved by an older version: sign in with the password one last
+            # time, then keep the session it leaves and delete the password
+            region = "US"
+            provider = create_pump_provider(False, legacy["email"], legacy["password"], region=region)
+            _keep_session(provider, region, migrating=True)
+        _connecting["tandem"] = provider
+        try:
+            await provider.connect()
+        finally:
+            _connecting.pop("tandem", None)
         log.info("[Startup] Tandem auto-connected from keychain")
         if not await _activate_pump(provider):
             log.info("[Startup] No pump data yet; the poller will retry")
 
 
 async def startup():
-    global cgm, pump, pump_poller
-
     _track_task(asyncio.ensure_future(_pump_tick()))
+    if not DEMO_FORCED:
+        try:
+            await asyncio.to_thread(_refresh_accounts)
+        except Exception as e:
+            log.warning(f"[Startup] Could not read the saved sign-ins: {e}")
 
-    if DEMO_MODE:
+    if demo_on():
         log.info("[Startup] DEMO MODE - simulated data")
-        cgm = create_cgm_provider(demo=True)
-        cgm.start(callback=broadcast)
-        pump = create_pump_provider(demo=True)
-        await pump.connect()
-        pump_poller = pump.create_poller(broadcast)
-        pump_poller.start()
+        await _start_demo()
         return
 
-    # both in the background, so the server accepts connections immediately
-    # and a slow or failing service never blocks the other
-    _autoconnects["dexcom"] = _track_task(asyncio.ensure_future(_connect_with_retry("Dexcom", _autoconnect_dexcom)))
-    _autoconnects["tandem"] = _track_task(asyncio.ensure_future(_connect_with_retry("Tandem", _autoconnect_tandem)))
+    _start_autoconnects()
 
 
 async def shutdown():
@@ -730,9 +1109,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    # run by the windows uninstaller (src-tauri/installer-hooks.nsh): remove
+    # the saved logins from the os keychain and exit without serving
+    parser.add_argument("--forget-credentials", action="store_true")
     args, _ = parser.parse_known_args()
 
-    log.info(f"PumpDash Backend {'[DEMO]' if DEMO_MODE else ''} on {args.host}:{args.port}")
+    if args.forget_credentials:
+        removed = secure_creds.forget_all()
+        log.info(f"[Uninstall] Saved logins {'removed' if removed else 'not all removed'}")
+        sys.exit(0 if removed else 1)
+
+    log.info(f"PumpDash Backend {'[DEMO]' if demo_on() else ''} on {args.host}:{args.port}")
     # log_config=None leaves logging as configured above, so uvicorn's own
     # errors (port already in use) reach pumpdash.log instead of a discarded stderr
     _server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_config=None))

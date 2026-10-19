@@ -5,6 +5,7 @@ import { basalRows, eventSlots, glucoseRows, type EventSlot } from '../utils/cha
 import { useTheme } from '../themes/ThemeContext';
 import { useTick } from '../hooks/useTick';
 import type { OverlaySettings } from '../hooks/useSettings';
+import { formatGlucose, unitLabel, type GlucoseUnits } from '../units';
 
 export type TimeRange = 3 | 6 | 12 | 24;
 
@@ -21,6 +22,7 @@ interface Props {
   /** the pump's last report; basal is only known up to here */
   pumpDataTime?: Date | null;
   overlays?: OverlaySettings;
+  units?: GlucoseUnits;
 }
 
 interface ChartPoint {
@@ -160,7 +162,7 @@ function MarkerDot(props: { cx?: number; cy?: number; payload?: EventRow }) {
   );
 }
 
-function CustomTooltip({ active, payload }: { active?: boolean; payload?: Array<{ payload: ChartPoint }> }) {
+function CustomTooltip({ active, payload, units = 'mgdl' }: { active?: boolean; payload?: Array<{ payload: ChartPoint }>; units?: GlucoseUnits }) {
   const data = payload?.[0]?.payload;
   if (!active || !data || data.value == null) return null;
   return (
@@ -172,7 +174,7 @@ function CustomTooltip({ active, payload }: { active?: boolean; payload?: Array<
       padding: '7px 11px',
     }}>
       <div className="text-base font-semibold tabular-nums" style={{ color: data.color }}>
-        {data.value} <span className="text-xs font-normal" style={{ color: 'var(--text-muted)' }}>mg/dL</span>
+        {formatGlucose(data.value, units)} <span className="text-xs font-normal" style={{ color: 'var(--text-muted)' }}>{unitLabel(units)}</span>
       </div>
       <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>{data.timeLabel}</div>
       {data.basalRate != null && (
@@ -196,6 +198,7 @@ function LaneLabel({ text }: { text: string }) {
 
 export function GlucoseChart({
   history, current, timeRange, onTimeRangeChange, ranges = DEFAULT_RANGES, chartEvents, basalSeries, pumpDataTime, overlays,
+  units = 'mgdl',
 }: Props) {
   const { theme } = useTheme();
   useTick(60000); // keep the time axis moving when readings stop arriving
@@ -293,6 +296,7 @@ export function GlucoseChart({
             <XAxis dataKey="time" type="number" scale="time" domain={xDomain} allowDataOverflow ticks={timeTicks} hide />
             <YAxis
               domain={[minVal, yMax]} ticks={yTicks} width={AXIS_WIDTH}
+              tickFormatter={(v: number) => formatGlucose(v, units)}
               stroke={axisColor} fontSize={10} tickLine={false} axisLine={false}
             />
 
@@ -300,7 +304,7 @@ export function GlucoseChart({
             <ReferenceLine y={ranges.high} stroke="var(--glucose-high)" strokeOpacity={0.45} strokeDasharray="5 4" />
             <ReferenceLine y={ranges.low} stroke="var(--glucose-low)" strokeOpacity={0.45} strokeDasharray="5 4" />
 
-            <Tooltip content={<CustomTooltip />} cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1 }} />
+            <Tooltip content={<CustomTooltip units={units} />} cursor={{ stroke: 'var(--border-strong)', strokeWidth: 1 }} />
 
             <Line
               type="monotone" dataKey="value"

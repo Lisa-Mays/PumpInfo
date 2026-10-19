@@ -1,6 +1,7 @@
 import type { GlucoseReading } from '../types/glucose';
 import { isReadingStale } from './glucose';
 import type { ComputedTrend } from './trend';
+import { formatGlucose, formatGlucoseDelta, unitLabel, type GlucoseUnits } from '../units';
 
 /**
  * Plain-language description of what glucose has been doing recently.
@@ -61,6 +62,7 @@ export function describeGlucose(
   current: GlucoseReading | null,
   trend: ComputedTrend | null,
   iob: number | null,
+  units: GlucoseUnits = 'mgdl',
 ): string | null {
   if (!current || isReadingStale(current)) return null;
   // the arrow shows "?" without a trend; saying anything else would contradict it
@@ -84,7 +86,7 @@ export function describeGlucose(
 
     let deltaText = '';
     if (span >= MIN_RUN_MS && Math.abs(change) >= MIN_RUN_DELTA && Math.sign(change) === dir) {
-      deltaText = ` over the last ${fmtDuration(span)} • ${change > 0 ? '+' : ''}${change} mg/dL`;
+      deltaText = ` over the last ${fmtDuration(span)} • ${formatGlucoseDelta(change, units)} ${unitLabel(units)}`;
     }
     if (trend.level > 0) {
       return `${trend.description}${deltaText}`;
@@ -117,7 +119,7 @@ export function describeGlucose(
     Math.abs(current.value - r.value) > RECENT_MOVE_LIMIT);
   if (!justMoved && count >= MIN_READINGS && runMs >= 15 * 60 * 1000) {
     const around = Math.round(sum / count / 5) * 5; // friendly rounding
-    return `Steady around ${around} for the last ${fmtDuration(runMs)}`;
+    return `Steady around ${formatGlucose(around, units)} for the last ${fmtDuration(runMs)}`;
   }
 
   return null; // wobbling without a clear story — say nothing rather than guess

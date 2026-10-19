@@ -15,12 +15,15 @@ import './index.css';
 import App from './App';
 import { WindowBar } from './components/WindowBar';
 import { ThemeProvider } from './themes/ThemeContext';
+import { SettingsProvider } from './hooks/useSettings';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ThemeProvider>
-      <WindowBar />
-      <App />
+      <SettingsProvider>
+        <WindowBar />
+        <App />
+      </SettingsProvider>
     </ThemeProvider>
   </StrictMode>,
-);
+);

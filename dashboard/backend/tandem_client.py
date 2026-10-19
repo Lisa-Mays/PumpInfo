@@ -17,8 +17,9 @@ import threading
 import urllib.parse
 import time
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Callable, Optional
 
 import jwt
 import requests
@@ -36,12 +37,141 @@ JWKS = "https://tdcservices.tandemdiabetes.com/accounts/api/.well-known/openid-c
 SRC = "https://source.tandemdiabetes.com"
 CID = "0oa27ho9tpZE9Arjy4h7"
 REDIR = "https://sso.tandemdiabetes.com/auth/callback"
-HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+# a fixed user agent, so tandem can tell pumpdash's requests apart. the
+# desktop shell passes the app version in PUMPDASH_VERSION
+APP_VERSION = os.environ.get("PUMPDASH_VERSION") or "2"
+USER_AGENT = f"PumpDash/{APP_VERSION}"
+HDR = {"User-Agent": USER_AGENT, "Accept": "application/json"}
 JWT_LEEWAY_SECONDS = 300
+
+
+@dataclass(frozen=True)
+class TandemRegion:
+    """endpoints for one tandem source deployment: the values the source web
+    app itself uses. pumpdash has no client of its own, so it signs in as that
+    web app does, with the password typed into tandem's page, never ours."""
+    id: str
+    login_page: str            # tandem's sign-in page
+    login_api: Optional[str]   # password sign-in used by older versions (us only)
+    authorize: str
+    token: str
+    jwks: str
+    client_id: str
+    redirect: str              # where authorize sends the code
+    source: str                # data api base, no trailing slash
+    origin: str                # the Origin the source web app sends
+    country: str               # td_origin_country: a country in this data centre
+
+    @property
+    def cookie_urls(self) -> list[str]:
+        """pages whose cookies make up the sign-in session."""
+        return [self.authorize, self.login_page]
+
+    def host(self, url: str) -> str:
+        return (urllib.parse.urlparse(url).hostname or "").lower()
+
+
+REGIONS = {
+    "US": TandemRegion(
+        id="US", login_page="https://sso.tandemdiabetes.com/", login_api=LOGIN,
+        authorize=AUTH, token=TOKEN, jwks=JWKS, client_id=CID, redirect=REDIR,
+        source=SRC, origin="https://tconnect.tandemdiabetes.com", country="US",
+    ),
+    "EU": TandemRegion(
+        id="EU", login_page="https://sso.eu.tandemdiabetes.com/", login_api=None,
+        authorize="https://tdcservices.eu.tandemdiabetes.com/accounts/api/connect/authorize",
+        token="https://tdcservices.eu.tandemdiabetes.com/accounts/api/connect/token",
+        jwks="https://tdcservices.eu.tandemdiabetes.com/accounts/api/.well-known/openid-configuration/jwks",
+        client_id="1519e414-eeec-492e-8c5e-97bea4815a10",
+        redirect="https://source.eu.tandemdiabetes.com/authorize/callback",
+        source="https://source.eu.tandemdiabetes.com",
+        origin="https://source.eu.tandemdiabetes.com", country="GB",
+    ),
+}
+
+
+def region_for(region_id: Optional[str]) -> TandemRegion:
+    return REGIONS.get((region_id or "US").upper(), REGIONS["US"])
+
+
+SIGN_IN_SCOPE = "openid profile email"
+
+
+def pkce_pair() -> tuple[str, str]:
+    """(verifier, S256 challenge)"""
+    verifier = base64.urlsafe_b64encode(os.urandom(64)).decode().rstrip("=")
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest()
+    ).decode().rstrip("=")
+    return verifier, challenge
+
+
+def authorize_url(region: TandemRegion, challenge: str, state: Optional[str] = None,
+                  scope: str = SIGN_IN_SCOPE) -> str:
+    url = (
+        f"{region.authorize}?client_id={urllib.parse.quote(region.client_id)}&response_type=code"
+        f"&scope={urllib.parse.quote(scope)}"
+        f"&redirect_uri={urllib.parse.quote_plus(region.redirect)}"
+        f"&code_challenge={challenge}&code_challenge_method=S256"
+    )
+    if state:
+        url += f"&state={urllib.parse.quote(state)}"
+    return url
+
+
+def start_sign_in(region_id: Optional[str]) -> dict:
+    """one sign-in on tandem's own page: what the desktop shell's sign-in
+    window needs, plus the verifier, which stays in the backend. no
+    offline_access: tandem refuses it for this client, and renewal uses the
+    sign-in session instead."""
+    region = region_for(region_id)
+    verifier, challenge = pkce_pair()
+    state = base64.urlsafe_b64encode(os.urandom(24)).decode().rstrip("=")
+    return {
+        "region": region.id,
+        "state": state,
+        "verifier": verifier,
+        "authorizeUrl": authorize_url(region, challenge, state),
+        "redirectUri": region.redirect,
+        "loginPage": region.login_page,
+        "sourceHost": region.host(region.source),
+        "errorHosts": sorted({region.host(region.login_page), region.host(region.authorize)}),
+        "cookieUrls": region.cookie_urls,
+        "countryCookie": {"name": "td_origin_country", "value": region.country, "domain": "tandemdiabetes.com"},
+    }
+
+
+def cookies_from_headers(by_url: dict) -> dict:
+    """{url: "a=1; b=2" | [{"name", "value"}]} from the sign-in window ->
+    host -> {name: value}. blank or unparseable entries are skipped."""
+    out: dict = {}
+    for url, raw in (by_url or {}).items():
+        host = (urllib.parse.urlparse(str(url)).hostname or "").lower()
+        if not host:
+            continue
+        jar = dict(out.get(host, {}))
+        if isinstance(raw, str):
+            pairs = []
+            for part in raw.split(";"):
+                name, eq, value = part.partition("=")
+                if eq:
+                    pairs.append((name.strip(), value.strip()))
+        elif isinstance(raw, list):
+            pairs = [(str(c.get("name", "")).strip(), str(c.get("value", "")).strip())
+                     for c in raw if isinstance(c, dict)]
+        else:
+            continue
+        for name, value in pairs:
+            if name and value:
+                jar[name] = value
+        if jar:
+            out[host] = jar
+    return out
 
 log = logging.getLogger("pumpdash")
 
 BAD_PASSWORD_MESSAGE = "Incorrect Tandem email or password. Use your t:connect / source.tandemdiabetes.com login."
+SESSION_ENDED_MESSAGE = "Tandem ended the sign-in session. Sign in to Tandem again."
 
 REQUEST_TIMEOUT = 30  # seconds; every tandem call has one so a hung socket can't stall polling
 # pump-logs returns every event type now (~1200+/day), so the 12-day pull is
@@ -79,7 +209,7 @@ BACKOFF_JITTER = 0.2
 RETRY_AFTER_CAP_SECONDS = 24 * 3600
 # connect() and the cold fetch right after it share one profile request
 META_REUSE_SECONDS = 60
-# authorize normally redirects once, straight to REDIR
+# authorize normally redirects once, straight to the region's redirect
 MAX_AUTH_REDIRECTS = 5
 
 
@@ -119,10 +249,11 @@ class _Backoff:
 
 
 def _endpoint_kind(url: str) -> str:
-    if url.startswith(f"{SRC}/api/reports/bff/pump-logs/"):
-        return "events"
-    if url.startswith(f"{SRC}/"):
-        return "profile"
+    for r in REGIONS.values():
+        if url.startswith(f"{r.source}/api/reports/bff/pump-logs/"):
+            return "events"
+        if url.startswith(f"{r.source}/"):
+            return "profile"
     return "sign-in"
 
 
@@ -330,9 +461,22 @@ def normalize_pump_log_event(raw_evt: dict) -> Optional[dict]:
 
 
 class TandemManager:
-    def __init__(self, email: str, password: str):
+    """one tandem account. signs in with the session cookies from tandem's
+    own sign-in page (session), renewing the 30-minute token from them; a
+    password (email, password) is only kept for a login saved by an older
+    version, which signs in once more and then uses its session like any other.
+    on_session is called with the cookies whenever the session changes, so
+    they can be kept in the keychain."""
+
+    def __init__(self, email: Optional[str] = None, password: Optional[str] = None, *,
+                 region: Optional[str] = None, session: Optional[dict] = None,
+                 on_session: Optional[Callable[[dict], None]] = None):
         self.email = email
         self.password = password
+        self.region = region_for(region)
+        self._on_session = on_session
+        self._saved_session: Optional[dict] = None
+        self._closed = False
         self.access_token: Optional[str] = None
         self._jwks: Optional[list] = None  # signing keys, cached per process
         self.pumper_id: Optional[str] = None
@@ -367,8 +511,68 @@ class TandemManager:
         self._cache_max_seq: int = -1  # newest sequenceNumber seen, any code
         self._last_full_fetch: float = 0.0
         self._backoff = {kind: _Backoff() for kind in ("sign-in", "profile", "events")}
+        # 429s answered so far; the poller slows its checks for each one
+        self.rate_limits = 0
         # (time.monotonic(), result) of the last successful fetch_metadata
         self._meta_cache: Optional[tuple[float, dict]] = None
+        if session:
+            self._load_session(session)
+
+    # --- sign-in session ---
+
+    def _load_session(self, cookies: dict) -> None:
+        jar = getattr(self.sess, "cookies", None)
+        if jar is None:
+            return
+        for host, pairs in cookies.items():
+            for name, value in (pairs or {}).items():
+                jar.set(name, value, domain=host, path="/")
+        self._saved_session = self.session_cookies()
+
+    def session_cookies(self) -> dict:
+        """host -> {name: value} for every tandem cookie the session holds."""
+        jar = getattr(self.sess, "cookies", None)
+        out: dict = {}
+        if jar is None:
+            return out
+        for c in jar:
+            host = (c.domain or "").lstrip(".").lower()
+            if not host.endswith("tandemdiabetes.com") or not c.value:
+                continue
+            out.setdefault(host, {})[c.name] = c.value
+        return out
+
+    def has_session(self) -> bool:
+        return bool(self.session_cookies())
+
+    def _persist_session(self, force: bool = False) -> None:
+        """hand changed session cookies to on_session; a failure to keep them is logged only."""
+        cookies = self.session_cookies()
+        keep = self._on_session
+        if self._closed or not cookies or keep is None or (cookies == self._saved_session and not force):
+            return
+        try:
+            keep(cookies)
+            self._saved_session = cookies
+        except Exception as e:
+            log.warning(f"[Tandem] Could not keep the sign-in session: {e}")
+
+    def complete_sign_in(self, code: str, verifier: str) -> None:
+        """the code from tandem's own sign-in page -> tokens. the session
+        cookies were loaded at construction."""
+        with self._lock:
+            try:
+                self._exchange_code_locked(code, verifier)
+            except requests.HTTPError as e:
+                status = e.response.status_code if e.response is not None else 0
+                raise ConnectionError(f"Tandem sign-in could not be completed (HTTP {status}). Try again.")
+            except (KeyError, ValueError, jwt_exceptions.PyJWTError) as e:
+                raise ConnectionError(f"Tandem sign-in could not be completed: {type(e).__name__}. Try again.")
+            self.auth_rejected = False
+            self.auth_retry_at = 0.0
+            self._auth_rejections = 0
+            self._persist_session(force=True)
+            log.info("[Tandem] Signed in on Tandem's page")
 
     def retry_after(self) -> float:
         """seconds until every kind of endpoint is accepting requests again;
@@ -403,6 +607,7 @@ class TandemManager:
     def _note_failure(self, kind: str, resp) -> None:
         status = resp.status_code if resp is not None else "timeout"
         if status == 429:
+            self.rate_limits += 1
             delay = self._backoff[kind].fail(at_least=_retry_after_seconds(resp))
             # rate limits are per client, so every kind waits
             for b in self._backoff.values():
@@ -427,17 +632,27 @@ class TandemManager:
     def _authenticate_locked(self, force: bool = False) -> bool:
         if not force and self.access_token and not _token_expired(self.access_token):
             return True
-        if self.pumper_id and self._silent_renew_locked():
+        if (self.pumper_id or self.has_session()) and self._silent_renew_locked():
+            self._persist_session()
             return True
-        return self._password_login_locked()
+        if self.password:
+            ok = self._password_login_locked()
+            self._persist_session()
+            return ok
+        return self._session_ended_locked()
+
+    def _session_ended_locked(self) -> bool:
+        """no password to fall back on: only signing in on tandem's page again helps"""
+        if not self.auth_rejected:
+            log.warning("[Tandem] Sign-in session ended; sign in again")
+        self.auth_rejected = True
+        self.auth_retry_at = None
+        self.access_token = None
+        raise AuthError(SESSION_ENDED_MESSAGE)
 
     @staticmethod
     def _pkce() -> tuple[str, str]:
-        verifier = base64.urlsafe_b64encode(os.urandom(64)).decode().rstrip("=")
-        challenge = base64.urlsafe_b64encode(
-            hashlib.sha256(verifier.encode()).digest()
-        ).decode().rstrip("=")
-        return verifier, challenge
+        return pkce_pair()
 
     def _silent_renew_locked(self) -> bool:
         """new tokens from the sso session cookie the password login left in
@@ -445,57 +660,81 @@ class TandemManager:
         False (session expired, any error) falls back to the password login;
         network errors propagate."""
         verifier, challenge = self._pkce()
-        code = self._authorize(challenge, "openid profile email")
+        code = self._authorize(challenge, SIGN_IN_SCOPE)
         if code is None:
-            log.info("[Tandem] SSO session expired, using password login")
+            log.info("[Tandem] SSO session expired" + (", using password login" if self.password else ""))
             return False
         try:
             self._exchange_code_locked(code, verifier)
+        except requests.HTTPError as e:
+            status = e.response.status_code if e.response is not None else 0
+            if status == 429 or status >= 500:
+                raise ConnectionError(f"Tandem sign-in is unavailable (HTTP {status}). Try again in a moment.")
+            # a code the token endpoint refuses will not work next time either
+            log.info(f"[Tandem] Silent renew refused (HTTP {status})")
+            return False
         except (KeyError, ValueError, jwt_exceptions.PyJWTError) as e:
-            log.info(f"[Tandem] Silent renew failed ({type(e).__name__}), using password login")
+            log.info(f"[Tandem] Silent renew failed ({type(e).__name__})")
             return False
         log.info("[Tandem] Token renewed from SSO session")
         return True
 
     def _exchange_code_locked(self, code: str, verifier: str) -> None:
         """authorization code -> tokens, verify id_token, set pumper_id."""
-        tok = self._send(
+        r = self.region
+        resp = self._send(
             "post",
-            TOKEN,
+            r.token,
             data={
                 "grant_type": "authorization_code",
-                "client_id": CID,
+                "client_id": r.client_id,
                 "code": code,
-                "redirect_uri": REDIR,
+                "redirect_uri": r.redirect,
                 "code_verifier": verifier,
             },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": USER_AGENT,
+                     "Origin": r.login_page.rstrip("/")},
             timeout=REQUEST_TIMEOUT,
-        ).json()
+        )
+        if getattr(resp, "status_code", 200) >= 400:
+            resp.raise_for_status()
+        tok = resp.json()
 
         access_token = tok["access_token"]
         id_token = tok["id_token"]
 
         # verify the id_token (leeway covers pc clock skew); it carries pumperId
-        key = self._signing_key(jwt.get_unverified_header(id_token)["kid"])
-        claims = jwt.decode(
-            id_token, key=key, algorithms=["RS256"],
-            audience=CID, leeway=JWT_LEEWAY_SECONDS,
-            options={"require": ["exp", "iat", "aud"]},
-        )
+        try:
+            key = self._signing_key(jwt.get_unverified_header(id_token)["kid"])
+        except (requests.RequestException, KeyError, ValueError) as e:
+            # the eu signing keys are not where the us ones are published;
+            # the token came straight from tandem over tls, so read it unsigned
+            if r.id == "US":
+                raise
+            log.info(f"[Tandem] No signing key for the {r.id} token ({type(e).__name__}); reading its claims")
+            key = None
+        if key is not None:
+            claims = jwt.decode(
+                id_token, key=key, algorithms=["RS256"],
+                audience=r.client_id, leeway=JWT_LEEWAY_SECONDS,
+                options={"require": ["exp", "iat", "aud"]},
+            )
+        else:
+            claims = jwt.decode(
+                id_token, options={"verify_signature": False, "verify_aud": True, "verify_exp": True},
+                audience=r.client_id, leeway=JWT_LEEWAY_SECONDS,
+            )
         self.access_token = access_token
         self.pumper_id = claims["pumperId"]
+        if isinstance(claims.get("email"), str) and claims["email"]:
+            self.email = claims["email"]
 
     def _authorize(self, challenge: str, scope: str) -> Optional[str]:
         """authorize step of the pkce flow. returns the code, or None when the
         redirect carries no code (expired session, rejected login)."""
-        auth_url = (
-            f"{AUTH}?client_id={CID}&response_type=code"
-            f"&scope={urllib.parse.quote(scope)}"
-            f"&redirect_uri={urllib.parse.quote_plus(REDIR)}"
-            f"&code_challenge={challenge}&code_challenge_method=S256"
-        )
-        # redirects are followed by hand and stop at the one to REDIR: the code
+        redirect = self.region.redirect
+        auth_url = authorize_url(self.region, challenge, scope=scope)
+        # redirects are followed by hand and stop at the one to the redirect: the code
         # is in that redirect's address, and the page behind it is the tandem
         # web app, which this client never needs to download
         url = auth_url
@@ -505,7 +744,7 @@ class TandemManager:
             if not location:
                 break
             url = urllib.parse.urljoin(url, location)
-            if url.startswith(REDIR):
+            if url.startswith(redirect):
                 break
         query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
         codes = query.get("code")
@@ -522,7 +761,10 @@ class TandemManager:
         """jwks key for kid; cached, refetched once if the kid is new."""
         for refetch in (False, True):
             if self._jwks is None or refetch:
-                self._jwks = self._send("get", JWKS, timeout=REQUEST_TIMEOUT).json()["keys"]
+                resp = self._send("get", self.region.jwks, timeout=REQUEST_TIMEOUT)
+                if getattr(resp, "status_code", 200) >= 400:
+                    resp.raise_for_status()
+                self._jwks = resp.json()["keys"]
             for k in self._jwks:
                 if k.get("kid") == kid:
                     return RSAAlgorithm.from_jwk(json.dumps(k))
@@ -551,19 +793,21 @@ class TandemManager:
         return True
 
     def _password_login_once_locked(self) -> None:
+        if not self.region.login_api:
+            raise AuthError(SESSION_ENDED_MESSAGE)
         try:
             # the credential check; it leaves the sso session cookie the
             # authorize step below (and later silent renewals) rely on
             self._send(
                 "post",
-                LOGIN,
+                self.region.login_api,
                 json={"username": self.email, "password": self.password},
-                headers={**HDR, "Referer": AUTH},
+                headers={**HDR, "Referer": self.region.authorize},
                 timeout=REQUEST_TIMEOUT,
             ).raise_for_status()
 
             verifier, challenge = self._pkce()
-            code = self._authorize(challenge, "openid profile email")
+            code = self._authorize(challenge, SIGN_IN_SCOPE)
             if code is None:
                 raise AuthError(BAD_PASSWORD_MESSAGE)
             self._exchange_code_locked(code, verifier)
@@ -598,7 +842,9 @@ class TandemManager:
         if wait > 0:
             raise Cooldown(kind, wait)  # before any token renewal
         self.authenticate()
-        headers = {**HDR, "Authorization": f"Bearer {self.access_token}"}
+        # the origin and referer the source web app sends; some endpoints check them
+        headers = {**HDR, "Authorization": f"Bearer {self.access_token}",
+                   "Origin": self.region.origin, "Referer": self.region.origin + "/"}
         resp = self._send("get", url, headers=headers, timeout=timeout)
 
         if resp.status_code in (401, 403):
@@ -648,7 +894,7 @@ class TandemManager:
 
     def _fetch_metadata(self) -> Optional[dict]:
         try:
-            url = f"{SRC}/api/reports/bff/pumper/{self.pumper_id}"
+            url = f"{self.region.source}/api/reports/bff/pumper/{self.pumper_id}"
             resp = self._authorized_get(url)
             data = resp.json()
 
@@ -770,7 +1016,7 @@ class TandemManager:
         """one pump-logs request. no eventIds: the endpoint 400s on it since
         october 2026 (strict validation), so filtering is client-side."""
         url = (
-            f"{SRC}/api/reports/bff/pump-logs/{self.device_id}"
+            f"{self.region.source}/api/reports/bff/pump-logs/{self.device_id}"
             f"?pumperId={self.pumper_id}&startDate={start}&endDate={end}"
         )
         return self._authorized_get(url, timeout=EVENTS_TIMEOUT).json().get("events") or []
@@ -867,6 +1113,10 @@ class TandemManager:
             "lastBasalRate": None,
             "lastEventTimestamp": None,
             "lastEventUtc": None,  # the same moment in utc, to map the pump clock onto real time
+            # tandem's utc time of the newest event of any type (cgm and basal
+            # land every ~5 min; the 81 snapshot above only every 10): how
+            # current the pump feed is, what the dashboard's pump-data age shows
+            "latestEventUtc": None,
             "activeExtendedBolus": None,
             "recentBoluses": [],  # last 5h of bolus deliveries for per-dose IOB decay
             "cgmReadings": [],  # pump-seen cgm readings, dexcom-outage backup
@@ -876,6 +1126,7 @@ class TandemManager:
         today_prefix = datetime.now().strftime("%Y-%m-%d")
 
         prev_battery_pct = None
+        latest_utc = None  # (aware datetime, tandem's string) of the newest event
         latest_ibc = None  # newest fuel-gauge percent seen (events 34/35/81/271)
         charge_stopped_ts = None  # newest LID_CHARGE_STOPPED timestamp
         sorted_events = sorted(events, key=lambda e: e.get("seqNum") or 0)
@@ -915,6 +1166,13 @@ class TandemManager:
             name = evt.get("name", "")
             ts = evt.get("timestamp")
             shown = evt.get("utc") or ts
+            if evt.get("utc"):
+                try:
+                    at = datetime.fromisoformat(evt["utc"])
+                    if latest_utc is None or at > latest_utc[0]:
+                        latest_utc = (at, evt["utc"])
+                except ValueError:
+                    pass
 
             # ibc is the pump's own displayed percent; events are seqNum-sorted
             # so the last one seen wins
@@ -1177,6 +1435,9 @@ class TandemManager:
             remaining = cartridge_fill_amount - total_used
             state["insulinRemaining"] = round(max(0, remaining), 1)
 
+        if latest_utc:
+            state["latestEventUtc"] = latest_utc[1]
+
         # by log order, not time: a pump clock set back would make a bolus
         # from before the snapshot look newer. an extended bolus is logged at
         # completion but delivered over hours, so the snapshot already holds
@@ -1217,6 +1478,11 @@ class TandemManager:
             return dict(self._pump_state)
 
     def close(self):
+        """stop keeping the session: a renewal still running in a worker
+        thread (a cancelled connect, a poller check) must not save it back
+        after the user signed out or deleted everything"""
+        self._closed = True
+        self._on_session = None
         self.sess.close()
 
     def get_latest_pump_data(self) -> Optional[dict]:

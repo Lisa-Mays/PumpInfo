@@ -62,3 +62,8 @@ commit.bat
 *.bat
 notes*.txt
 scratch*
+
+# msix packaging output (build-msix.ps1)
+dashboard/msix/out/
+*.msix
+*.msixupload

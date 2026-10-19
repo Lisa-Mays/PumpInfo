@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import type { GlucoseReading, PumpStatus, ConnectionStatus } from '../types/glucose';
 import {
-  getTimeSinceShort, formatTimestampFull, getUploadLevel, isReadingStale, pumpDataTime, STATUS_COLORS, type StatusLevel,
+  getTimeSinceShort, formatTimestampFull, getUploadLevel, isReadingStale, pumpDataTime, tandemUpdatesMissed, uploadSpreadText,
+  STATUS_COLORS, type StatusLevel,
 } from '../utils/glucose';
 import { useTick } from '../hooks/useTick';
 import { apiFetch } from '../api';
@@ -46,6 +47,11 @@ function Row({ name, level, label, detail, detailTitle }: {
 
 interface UploadPatterns {
   avg_upload_interval: number | null;
+  /** the learned upload period in minutes, what the poller schedules by; null until 3 gaps */
+  typical_upload_interval?: number | null;
+  /** how early / late uploads land against the period (10th / 90th percentile, seconds); null until learned */
+  upload_early_s?: number | null;
+  upload_late_s?: number | null;
   recent_upload_intervals: number[];
   recent_detections: string[];
   total_detections: number;
@@ -113,11 +119,15 @@ function HealthPanel({
     : 'Connected';
 
   const dataTime = pumpDataTime(pumpStatus);
-  const tanLevel: StatusLevel = !tandemConnected || rejected.tandem ? 'danger'
-    : dataTime ? getUploadLevel(dataTime)
+  const tandemMissed = tandemUpdatesMissed(pumpStatus, tandemConnected);
+  const tanLevel: StatusLevel = !tandemConnected || rejected.tandem || tandemMissed ? 'danger'
+    : dataTime ? getUploadLevel(dataTime, pumpStatus.uploadIntervalMinutes)
     : 'ok';
+  // the learned period the poller schedules by; the plain mean before 3 gaps exist
+  const uploadEvery = patterns?.typical_upload_interval ?? patterns?.avg_upload_interval ?? null;
   const tanLabel = !tandemConnected ? 'Not connected'
     : rejected.tandem ? 'Password rejected'
+    : tandemMissed ? 'Missed 3+ updates'
     : tanLevel !== 'ok' ? 'Upload overdue'
     : 'Connected';
 
@@ -156,16 +166,18 @@ function HealthPanel({
           detail={rejected.tandem ? 'Disconnect, then sign in again'
             : dataTime ? `Last pump data: ${getTimeSinceShort(dataTime)}` : tandemConnected ? 'Waiting for data…' : null}
           detailTitle={dataTime ? formatTimestampFull(dataTime) : undefined} />
-        {patterns?.avg_upload_interval != null && (
+        {patterns && uploadEvery != null && (
           <div className="flex flex-col gap-0.5 pl-24 ml-2">
             <button
               type="button"
               className="text-[11px] text-left cursor-pointer bg-transparent border-0 p-0"
               style={{ color: 'var(--text-muted)' }}
-              title="How often the pump actually pushes data to Tandem's cloud. Click to see the recent upload times."
+              title="How often the pump actually pushes data to Tandem's cloud, and how far either side of that it usually lands. Click to see the recent upload times."
               onClick={() => setShowUploads(s => !s)}
             >
-              Uploads every ~{Math.round(patterns.avg_upload_interval)} min avg {showUploads ? '▾' : '▸'}
+              Uploads every ~{Math.round(uploadEvery)} min
+              {patterns.typical_upload_interval == null ? ' avg' : uploadSpreadText(patterns.upload_early_s, patterns.upload_late_s)}
+              {' '}{showUploads ? '▾' : '▸'}
             </button>
             {showUploads && (
               <div className="flex flex-col">

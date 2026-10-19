@@ -26,29 +26,28 @@ def test_curve_shape():
     assert values == sorted(values, reverse=True)
 
 
-@pytest.mark.parametrize("snapshot_iob", [0.8, 0.0])
-def test_bolus_after_iob_snapshot_is_counted(snapshot_iob):
-    # the pump logs iob about every 10 min but uploads hourly; a bolus logged
-    # after the last snapshot used to vanish from the estimate for an hour
-    s = state(iob=snapshot_iob, recentBoluses=[{"units": 4.0, "timestamp": ago(8)}])
+def test_recent_report_is_shown_as_the_pump_reported_it():
+    # uploads every 5 minutes: up to 10 minutes old, the pump's own numbers, unprojected
+    s = state(lastEventTimestamp=ago(9), recentBoluses=[{"units": 4.0, "timestamp": ago(3)}])
     out = estimate_pump_state(s, NOW)
-    expected = snapshot_iob + 4.0 * percent_effect_remaining(8)
-    assert out["iob"] == pytest.approx(expected, abs=0.01)
-    assert out["iobEstimated"] is True
+    assert out["iob"] == 0.8 and out["insulinRemaining"] == 100.0
+    assert "iobEstimated" not in out and "insulinRemainingEstimated" not in out
+    assert out["dataAgeMinutes"] == 9
+    assert "iobEstimated" not in estimate_pump_state(state(lastEventTimestamp=ago(10)), NOW)
+    # past 10 minutes insulin remaining is projected and marked; iob never is
+    old = estimate_pump_state(state(lastEventTimestamp=ago(11)), NOW)
+    assert old["iob"] == 0.8 and old["iobEstimated"] is False
+    assert old["insulinRemainingEstimated"] is True
+    assert old["insulinRemaining"] == pytest.approx(99.9)
 
 
-def test_bolus_before_snapshot_never_exceeds_pump_number():
-    # the curve says more bolus iob than the pump reported: scale down
-    s = state(iob=1.0, recentBoluses=[{"units": 5.0, "timestamp": ago(60)}])
+@pytest.mark.parametrize("age", [11, 60, 300])
+def test_iob_is_always_the_pumps_own_number(age):
+    # however old the report, and whatever was delivered since: the pump's number
+    s = state(iob=1.5, lastEventTimestamp=ago(age), currentBasalRate=0.0,
+              recentBoluses=[{"units": 4.0, "timestamp": ago(8), "afterSnapshot": True}])
     out = estimate_pump_state(s, NOW)
-    assert out["iob"] <= 1.0
-
-
-def test_basal_part_held_flat_while_running_and_decays_while_suspended():
-    running = estimate_pump_state(state(iob=1.5), NOW)
-    assert running["iob"] == pytest.approx(1.5)
-    suspended = estimate_pump_state(state(iob=1.5, currentBasalRate=0.0, lastEventTimestamp=ago(90)), NOW)
-    assert suspended["iob"] < 1.5
+    assert out["iob"] == 1.5 and out["iobEstimated"] is False
 
 
 def test_insulin_remaining_uses_basal_since_snapshot():
@@ -97,8 +96,7 @@ def test_utc_snapshot_time_measures_elapsed_on_the_pump_clock():
     out = estimate_pump_state(s, utc_now)
     assert out["dataAgeMinutes"] == 30
     assert out["insulinRemaining"] == pytest.approx(99.7)
-    # the bolus is 20 minutes old on the pump's clock, not "in the future"
-    assert out["iob"] == pytest.approx(0.8 + 3.0 * percent_effect_remaining(20), abs=0.01)
+    assert out["iob"] == 0.8
 
 
 def test_carbs_day_follows_the_pump_clock():

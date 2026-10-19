@@ -36,3 +36,16 @@ describe('describeGlucose', () => {
       .toBe('Falling over the last 30 minutes • -60 mg/dL • 1.5 U IOB');
   });
 });
+
+describe('describeGlucose in mmol/L', () => {
+  it('states the change in the chosen unit', async () => {
+    const { describeGlucose: describe2 } = await import('./summary');
+    const { computeTrend } = await import('./trend');
+    const t0 = Date.now() - 30 * 60000;
+    const history = Array.from({ length: 7 }, (_, i) => ({ value: 100 + i * 12, timestamp: new Date(t0 + i * 5 * 60000), source: 'dexcom' as const }));
+    const current = history.at(-1)!;
+    const text = describe2(history, current, computeTrend(history, current), null, 'mmol');
+    expect(text).toMatch(/mmol\/L/);
+    expect(text).not.toMatch(/mg\/dL/);
+  });
+});

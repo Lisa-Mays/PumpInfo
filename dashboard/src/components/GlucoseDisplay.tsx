@@ -3,6 +3,8 @@ import { getGlucoseColor, getTrendColor, getTimeSinceWithClock } from '../utils/
 import { UNKNOWN_ARROW, UNKNOWN_DESCRIPTION, type ComputedTrend } from '../utils/trend';
 import { useTheme } from '../themes/ThemeContext';
 import { useTick } from '../hooks/useTick';
+import { formatGlucose, formatGlucoseDelta, unitLabel, type GlucoseUnits } from '../units';
+import { DemoChip } from './ui';
 
 const STALE_COLOR = 'var(--status-warn)'; // old data is a warning state
 
@@ -17,18 +19,19 @@ interface Props {
   summary?: string | null;
   /** trend computed from our own history (utils/trend.ts); null = can't compute */
   trend?: ComputedTrend | null;
+  units?: GlucoseUnits;
+  demo?: boolean;
 }
 
 /** delta vs previous reading, only when the gap looks like one CGM interval */
-function getDelta(current: GlucoseReading, previous: GlucoseReading | null | undefined): string | null {
+function getDelta(current: GlucoseReading, previous: GlucoseReading | null | undefined, units: GlucoseUnits): string | null {
   if (!previous) return null;
   const gapMin = (current.timestamp.getTime() - previous.timestamp.getTime()) / 60000;
   if (gapMin <= 0 || gapMin > 15) return null;
-  const d = current.value - previous.value;
-  return d > 0 ? `+${d}` : `${d}`;
+  return formatGlucoseDelta(current.value - previous.value, units);
 }
 
-export function GlucoseDisplay({ reading, previousReading, status, ranges, source, summary, trend }: Props) {
+export function GlucoseDisplay({ reading, previousReading, status, ranges, source, summary, trend, units = 'mgdl', demo = false }: Props) {
   const { themeId } = useTheme();
   useTick(15000); // keep "N minutes ago" fresh
 
@@ -69,7 +72,7 @@ export function GlucoseDisplay({ reading, previousReading, status, ranges, sourc
   const trendArrow = trend ? trend.arrow : UNKNOWN_ARROW;
   const trendDescription = trend ? trend.description : UNKNOWN_DESCRIPTION;
   const trendColor = isStale ? STALE_COLOR : trend ? getTrendColor(trendArrow) : 'var(--text-muted)';
-  const delta = getDelta(reading, previousReading);
+  const delta = getDelta(reading, previousReading, units);
   const showPrompt = themeId === 'retro';
 
   return (
@@ -79,6 +82,7 @@ export function GlucoseDisplay({ reading, previousReading, status, ranges, sourc
           {'>'} glucose.read()
         </div>
       )}
+      {demo && <DemoChip />}
       <div className="flex items-baseline gap-2">
         <span
           className="font-bold tabular-nums tracking-tight leading-none glow-text"
@@ -89,7 +93,7 @@ export function GlucoseDisplay({ reading, previousReading, status, ranges, sourc
             fontSize: 'clamp(3.25rem, 13vh, 4.5rem)',
           }}
         >
-          {reading.value}
+          {formatGlucose(reading.value, units)}
         </span>
         <span
           className="leading-none"
@@ -104,7 +108,7 @@ export function GlucoseDisplay({ reading, previousReading, status, ranges, sourc
       </div>
 
       <div className="flex items-center gap-2 text-[12px] mt-1">
-        <span style={{ color: isStale ? STALE_COLOR : 'var(--text-muted)', opacity: isStale ? 0.75 : 1 }}>mg/dL</span>
+        <span style={{ color: isStale ? STALE_COLOR : 'var(--text-muted)', opacity: isStale ? 0.75 : 1 }}>{unitLabel(units)}</span>
         <span style={{ color: isStale ? STALE_COLOR : 'var(--text-secondary)', opacity: isStale ? 0.75 : 1 }}>{trendDescription}</span>
         {delta && !isStale && (
           <span className="tabular-nums font-medium" style={{ color: 'var(--text-secondary)' }} title="Change since previous reading">

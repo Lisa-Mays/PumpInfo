@@ -1,0 +1,7 @@
+{
+  "_readme": "Copy these from Partner Center > your app > Product management > Product identity. The Store build refuses the placeholder values; -TestSign builds work with them.",
+  "identityName": "00000Placeholder.PumpDash",
+  "publisher": "CN=00000000-0000-0000-0000-000000000000",
+  "publisherDisplayName": "HopesTinkery",
+  "displayName": "PumpDash"
+}

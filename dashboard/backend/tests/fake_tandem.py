@@ -52,6 +52,11 @@ class FakeTandem:
         self.device = "dev-1"
         self.valid_access: set = set()
         self.session_valid = False
+        # sign-in sessions from tandem's own page, by cookie value; the
+        # manager's cookies live in this jar once it is the session
+        self.live_sessions: set = set()
+        self.cookies = requests.cookies.RequestsCookieJar()
+        self.user_agents: list = []
         # pump clock minus utc; estimatedDateTime is the event's real utc time
         self.clock_offset = timedelta(0)
         # counts key -> Resp served instead of the normal answer, while set
@@ -129,7 +134,9 @@ class FakeTandem:
             if forced := self.hit("authorize"):
                 return forced
             assert allow_redirects is False, "authorize redirects are followed by hand"
-            if not self.session_valid:
+            self.user_agents.append((headers or {}).get("User-Agent"))
+            has_cookie = any(c.name == "idsrv" and c.value in self.live_sessions for c in self.cookies)
+            if not (self.session_valid or has_cookie):
                 return Resp(302, headers={"Location": "/accounts/login?ReturnUrl=%2Faccounts%2Fapi"})
             return Resp(302, headers={"Location": tc.REDIR + "?code=C1"})
         if url.startswith(LOGIN_PAGE):
@@ -168,6 +175,15 @@ class FakeTandem:
 def manager(fake: FakeTandem, password: str = "pw") -> tc.TandemManager:
     m = tc.TandemManager("e@x", password)
     m.sess = fake
+    return m
+
+
+def session_manager(fake: FakeTandem, value: str = "S1", **kw) -> tc.TandemManager:
+    """a manager signed in on tandem's page: the session cookie, no password"""
+    fake.live_sessions.add(value)
+    m = tc.TandemManager(**kw)
+    m.sess = fake
+    m._load_session({"tdcservices.tandemdiabetes.com": {"idsrv": value}})
     return m
 
 

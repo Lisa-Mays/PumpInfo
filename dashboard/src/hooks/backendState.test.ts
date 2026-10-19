@@ -82,6 +82,21 @@ describe('applyPumpUpdate', () => {
     expect(s.pumpStatus.basalSeries).toEqual([{ t: new Date(2026, 9, 3, 11, 0, 0), rate: 0.7 }]);
     expect(s.lastBolus?.units).toBe(2.5);
     expect(s.tandemConnected).toBe(true);
+    expect(s.pumpStatus.uploadIntervalMinutes).toBeUndefined();
+  });
+
+  it('carries the newest event time apart from the iob snapshot', () => {
+    const s = applyPumpUpdate(INITIAL_DATA, {
+      iob: 1, lastEventUtc: '2026-10-15T06:32:55Z', latestEventUtc: '2026-10-15T06:35:23Z',
+    }, NOW);
+    expect(s.pumpStatus.dataTime?.toISOString()).toBe('2026-10-15T06:32:55.000Z');
+    expect(s.pumpStatus.latestEventTime?.toISOString()).toBe('2026-10-15T06:35:23.000Z');
+    expect(applyPumpUpdate(INITIAL_DATA, { iob: 1 }, NOW).pumpStatus.latestEventTime).toBeUndefined();
+  });
+
+  it('carries the learned upload interval', () => {
+    const s = applyPumpUpdate(INITIAL_DATA, { iob: 1, uploadIntervalMinutes: 5 }, NOW);
+    expect(s.pumpStatus.uploadIntervalMinutes).toBe(5);
   });
 
   it('adds pump cgm readings without replacing dexcom ones', () => {

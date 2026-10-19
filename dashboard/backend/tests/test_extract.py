@@ -96,14 +96,16 @@ def test_snapshot_order_survives_a_pump_clock_set_back():
     assert estimate_pump_state(s, now)["iob"] <= 3.9
 
 
-def test_bolus_logged_after_snapshot_is_added():
+def test_bolus_logged_after_snapshot_is_marked_but_iob_stays_the_pumps():
+    # the report is over 10 minutes old; iob is still the pump's own number,
+    # never projected to include the bolus logged after it
     now = datetime.now().replace(microsecond=0)
     s = extract([
-        raw(81, now - timedelta(minutes=8), 1, iob=0.5, dailyTotalBasal=1.0),
+        raw(81, now - timedelta(minutes=12), 1, iob=0.5, dailyTotalBasal=1.0),
         raw(20, now - timedelta(minutes=3), 2, bolusId=1, insulinDelivered=4.0, completionStatus=3),
     ])
     assert [b["afterSnapshot"] for b in s["recentBoluses"]] == [True]
-    assert estimate_pump_state(s, now)["iob"] > 4.0
+    assert estimate_pump_state(s, now)["iob"] == 0.5
 
 
 def test_snapshot_carries_tandems_utc_time():
@@ -112,6 +114,25 @@ def test_snapshot_carries_tandems_utc_time():
     s = extract([evt])
     assert s["lastEventTimestamp"] == "2026-10-04T16:00:31"
     assert s["lastEventUtc"] == "2026-10-04T20:02:54Z"
+
+
+def test_latest_event_of_any_type_dates_the_feed():
+    # the 81 snapshot lands every 10 min; cgm and basal events every ~5, so
+    # the newest event says how current the feed is, not the snapshot
+    snap = raw(81, datetime(2026, 10, 15, 2, 30, 31), 1, iob=1.2, dailyTotalBasal=8.0)
+    snap["estimatedDateTime"] = "2026-10-15T06:32:55Z"
+    cgm = raw(399, datetime(2026, 10, 15, 2, 32, 59), 2, currentGlucoseDisplayValue=140, glucoseValueStatus=0)
+    cgm["estimatedDateTime"] = "2026-10-15T06:35:23Z"
+    older = raw(279, datetime(2026, 10, 15, 2, 27, 13), 3, commandedRate=700)
+    older["estimatedDateTime"] = "2026-10-15T06:29:37Z"   # logged later by sequence, older in time
+    s = extract([snap, cgm, older])
+    assert s["lastEventUtc"] == "2026-10-15T06:32:55Z"
+    assert s["latestEventUtc"] == "2026-10-15T06:35:23Z"
+
+
+def test_no_utc_times_leaves_the_feed_time_unset():
+    s = extract([raw(81, datetime(2026, 10, 15, 2, 30, 31), 1, iob=1.2, dailyTotalBasal=8.0)])
+    assert s["latestEventUtc"] is None
 
 
 def test_displayed_times_use_tandems_utc_and_math_keeps_the_pump_clock():

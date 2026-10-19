@@ -59,6 +59,9 @@ export interface PumpStatus {
   activeExtendedBolus: ActiveExtendedBolus | null;
   /** when the pump last reported (its newest iob snapshot); estimates run forward from here */
   dataTime: Date | null;
+  /** tandem's time of the newest event of any type (cgm and basal every ~5 min, the
+   *  iob snapshot only every 10): how current the pump feed is; absent from older backends */
+  latestEventTime?: Date;
   /** iob was projected forward from dataTime, not read off the pump */
   iobEstimated: boolean;
   /** insulin remaining was projected forward from dataTime */
@@ -66,6 +69,8 @@ export interface PumpStatus {
   highThreshold?: number;  // pump-profile high glucose threshold (mg/dL)
   lowThreshold?: number;   // pump-profile low glucose threshold (mg/dL)
   siteChangeDays?: number; // pump-profile site-change reminder interval (days)
+  uploadIntervalMinutes?: number; // upload interval the limits follow (5 min with sugarmate, about 60 without); absent = 5
+  uploadRhythmLearning?: boolean; // no upload gap seen yet: uploadIntervalMinutes is a lenient placeholder
   userMode?: 'standard' | 'sleep' | 'exercise';  // absent = unknown
   controlIq?: 'on' | 'off' | 'suspended';        // absent = unknown
   cgmSessionStart?: Date;     // newest cgm session start; absent = unknown/stopped

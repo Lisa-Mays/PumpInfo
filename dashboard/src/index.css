@@ -5,6 +5,8 @@
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
+  /* demo mode's violet, the same in every theme */
+  --demo: #7c3aed;
 }
 
 body {
@@ -87,6 +89,9 @@ body[data-theme="retro"] .glow-text {
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-track { background: var(--bg-primary); }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+/* the last row of a settings group needs no divider under it */
+.settings-card > :last-child { border-bottom: none !important; }
 
 /* glance mode exit button: inline opacity fades it when idle; hover brings it back */
 .glance-exit:hover { opacity: 1 !important; }

@@ -1,16 +1,48 @@
-import { useState } from 'react';
 import type { GlucoseReading, GlucoseRange, PumpStatus, BolusEvent, ConnectionStatus } from '../types/glucose';
 import {
   formatTimestampFull, getTimeSinceShort, calculateAverageBG,
   calculateTimeInRange, getBatteryLevel, getInsulinLevel, getUploadLevel,
-  isPumpDataStale, pumpDataTime, STATUS_COLORS, type StatusLevel,
+  isPumpDataStale, pumpDataTime, tandemUpdatesMissed, uploadCadenceText, STATUS_COLORS, type StatusLevel,
+  ageTier, AGE_TIER_COLORS,
 } from '../utils/glucose';
-import { ThemeSwitcher } from './ThemeSwitcher';
-import { SettingsMenu } from './SettingsMenu';
 import { ConnectionHealth } from './ConnectionHealth';
 import type { Settings } from '../hooks/useSettings';
 import type { SignInRejected } from '../hooks/useBackend';
 import { useTick } from '../hooks/useTick';
+import { formatGlucose, unitLabel } from '../units';
+import { SENSOR_GRACE_HOURS } from '../config';
+import { DemoChip } from './ui';
+
+export type Tab = 'home' | 'trends' | 'history';
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'home', label: 'Home' },
+  { id: 'trends', label: 'Trends' },
+  { id: 'history', label: 'History' },
+];
+
+function Tabs({ tab, onTab }: { tab: Tab; onTab: (t: Tab) => void }) {
+  return (
+    <div role="tablist" aria-label="Screens" className="flex rounded-lg p-0.5"
+      style={{ background: 'var(--pill-bg)', border: '1px solid var(--pill-border)' }}>
+      {TABS.map(t => {
+        const on = t.id === tab;
+        return (
+          <button key={t.id} role="tab" aria-selected={on} type="button" onClick={() => onTab(t.id)}
+            className="rounded-md border-none cursor-pointer text-[12px] font-medium transition-colors"
+            style={{
+              padding: '3px 10px', fontFamily: 'var(--font-body)',
+              background: on ? 'var(--pill-accent-bg)' : 'transparent',
+              color: on ? 'var(--pill-accent-text)' : 'var(--text-secondary)',
+              boxShadow: on ? 'inset 0 0 0 1px var(--pill-accent-border)' : 'none',
+            }}>
+            {t.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 interface Props {
   history: GlucoseReading[];
@@ -67,16 +99,23 @@ function Pill({ label, value, unit, tone = 'default', valueColor, title, dim = f
   );
 }
 
+function iobTitle(iobTime: Date | null, stale: boolean): string {
+  const when = iobTime ? `as of ${getTimeSinceShort(iobTime)} (${formatTimestampFull(iobTime)})` : 'report time unknown';
+  return [`Insulin on board, the pump's own number, ${when}`, 'green to 10 min, yellow to 15, red after',
+    stale ? 'not current' : null].filter(Boolean).join(' · ');
+}
+
 function pumpTitle(base: string, pump: PumpStatus, estimated: boolean, stale: boolean): string {
   const t = pumpDataTime(pump);
   const when = t ? `pump data from ${formatTimestampFull(t)}` : null;
-  const how = estimated ? 'estimated between hourly pump uploads' : null;
+  const how = estimated ? 'estimated: no pump update for over 10 min' : null;
   return [base, how, when, stale ? 'not current' : null].filter(Boolean).join(' · ');
 }
 
 export function TopBar({
   history, iob, dailyCarbs, pumpStatus, status, dexcomConnected, tandemConnected, currentReading, ranges,
-  alert, rejected, refused, settings, onUpdateSettings, onDisconnect,
+  alert, rejected, refused, settings, onUpdateSettings, onOpenSettings, healthOpen, setHealthOpen,
+  tab, onTab, iobTime, demo, tandemNeedsSignIn, onSignInTandem,
 }: Pick<Props, 'history' | 'iob' | 'dailyCarbs' | 'pumpStatus'> & {
   status: ConnectionStatus;
   dexcomConnected: boolean;
@@ -88,9 +127,19 @@ export function TopBar({
   refused: boolean;
   settings: Settings;
   onUpdateSettings: (patch: Partial<Settings>) => void;
-  onDisconnect: () => void;
+  onOpenSettings: () => void;
+  healthOpen: boolean;
+  setHealthOpen: (open: boolean | ((o: boolean) => boolean)) => void;
+  tab: Tab;
+  onTab: (t: Tab) => void;
+  /** when the pump reported the iob shown */
+  iobTime: Date | null;
+  demo: boolean;
+  /** tandem ended its sign-in session */
+  tandemNeedsSignIn: boolean;
+  onSignInTandem: () => void;
 }) {
-  const [healthOpen, setHealthOpen] = useState(false);
+  useTick(15000); // the missed-uploads label below follows the clock, not just new data
   // stats always come from the last 24h regardless of chart time range
   // eslint-disable-next-line react-hooks/purity -- re-renders on new readings keep this fresh
   const cutoff24h = Date.now() - 24 * 60 * 60 * 1000;
@@ -100,6 +149,10 @@ export function TopBar({
   // 70%+ time-in-range is the standard clinical goal
   const tirColor = tir !== null && tir >= 70 ? 'var(--glucose-in-range)' : undefined;
   const pumpStale = isPumpDataStale(pumpStatus, status === 'connected');
+  // more than two tandem uploads missed in a row, whether checks fail or find nothing new
+  const tandemMissed = tandemUpdatesMissed(pumpStatus, tandemConnected);
+  const lastTandemUpload = pumpStatus.lastUploadTime ?? pumpStatus.dataTime;
+  const iobColor = pumpStale ? undefined : AGE_TIER_COLORS[ageTier(iobTime)];
 
   const statusColor = status === 'connected' ? 'var(--status-ok)'
     : status === 'connecting' ? 'var(--status-warn)'
@@ -113,13 +166,26 @@ export function TopBar({
       className="flex items-center gap-2 pr-4 py-2.5 border-b"
       style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', paddingLeft: '12px' }}
     >
-      <Pill label="IOB" value={iob} unit="U" tone="accent" dim={pumpStale}
-        title={pumpTitle('Insulin on board', pumpStatus, pumpStatus.iobEstimated, pumpStale)} />
-      <Pill label="Avg" value={avgBG} unit="mg/dL" title="Average glucose, last 24h" />
+      <Pill label="IOB" value={iob} unit="U" tone="accent" dim={pumpStale} valueColor={iobColor}
+        title={iobTitle(iobTime, pumpStale)} />
+      <Pill label="Avg" value={avgBG == null ? null : formatGlucose(avgBG, settings.units)} unit={unitLabel(settings.units)} title="Average glucose, last 24h" />
       <Pill label="Carbs" value={dailyCarbs} unit="g" dim={pumpStale} title="Carbohydrates today" />
       <Pill label="TIR" value={tir} unit="%" valueColor={tirColor} title="Time in range, last 24h (goal 70%+)" />
 
       <div className="ml-auto flex items-center gap-2.5 relative">
+        {demo && <DemoChip />}
+        {tandemNeedsSignIn && !demo && (
+          <button onClick={onSignInTandem}
+            title="Tandem ended the sign-in session. Pump data stops until you sign in again."
+            className="text-[12px] font-semibold rounded-md cursor-pointer"
+            style={{
+              padding: '3px 8px', color: 'var(--status-danger)',
+              background: 'color-mix(in srgb, var(--status-danger) 12%, transparent)',
+              border: '1px solid color-mix(in srgb, var(--status-danger) 40%, transparent)',
+            }}>
+            Sign in to Tandem
+          </button>
+        )}
         {(pumpStatus.userMode === 'sleep' || pumpStatus.userMode === 'exercise') && (
           <div
             className="surface-pill flex items-center gap-1.5 px-3 py-1 rounded-full border"
@@ -143,11 +209,23 @@ export function TopBar({
             {alert}
           </button>
         )}
+        {tandemMissed && (
+          <button
+            data-health-toggle
+            onClick={() => setHealthOpen(o => !o)}
+            title={`Tandem has missed more than two updates in a row${lastTandemUpload ? ` (last upload ${getTimeSinceShort(lastTandemUpload)})` : ''}. Pump values are the last ones received.`}
+            className="text-[12px] font-semibold bg-transparent border-none cursor-pointer p-0"
+            style={{ color: 'var(--status-danger)' }}
+          >
+            Disconnected - Stale Data
+          </button>
+        )}
         {(pumpStatus.controlIq === 'suspended' || pumpStatus.controlIq === 'off') && (
           <span className="text-[12px] font-semibold" style={{ color: 'var(--status-danger)' }}>
             {pumpStatus.controlIq === 'suspended' ? 'CIQ Suspended' : 'CIQ Off'}
           </span>
         )}
+        <Tabs tab={tab} onTab={onTab} />
         <button
           onClick={() => onUpdateSettings({ glanceMode: true })}
           aria-label="Glance mode"
@@ -164,9 +242,23 @@ export function TopBar({
             <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
           </svg>
         </button>
-        <SettingsMenu settings={settings} onUpdate={onUpdateSettings} onDisconnect={onDisconnect}
-          onShowHealth={() => setHealthOpen(true)} />
-        <ThemeSwitcher />
+        <button
+          onClick={onOpenSettings}
+          aria-label="Settings"
+          title="Settings"
+          className="flex items-center rounded-md transition-colors cursor-pointer"
+          style={{
+            padding: '3px 6px',
+            background: 'var(--pill-accent-bg)',
+            border: '1px solid var(--pill-accent-border)',
+            color: 'var(--accent)',
+          }}
+        >
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
         {(status !== 'connected' || settings.showLiveIndicator) && (
           <button
             data-health-toggle
@@ -220,15 +312,16 @@ function getSiteCountdown(lastSiteChange: Date | null, intervalDays: number): { 
   return { text: c.text, level: due - Date.now() < 12 * HOUR_MS ? 'warn' : 'ok' };
 }
 
-// g7 session: 10 days plus a 12h grace period
-function getSensorCountdown(sessionStart: Date): { text: string; level: StatusLevel } {
-  const due = sessionStart.getTime() + 10 * 24 * HOUR_MS;
+// a sensor session: its life (settings > sensor life) plus a 12h grace period
+function getSensorCountdown(sessionStart: Date, lifeDays: number): { text: string; level: StatusLevel } {
+  const due = sessionStart.getTime() + lifeDays * 24 * HOUR_MS;
   const past = Date.now() - due;
+  const grace = SENSOR_GRACE_HOURS * HOUR_MS;
   if (past <= 0) {
     return { text: getCountdown(due).text, level: due - Date.now() < 24 * HOUR_MS ? 'warn' : 'ok' };
   }
-  if (past < 12 * HOUR_MS) {
-    return { text: `grace ${Math.max(1, Math.ceil((12 * HOUR_MS - past) / HOUR_MS))}h left`, level: 'warn' };
+  if (past < grace) {
+    return { text: `grace ${Math.max(1, Math.ceil((grace - past) / HOUR_MS))}h left`, level: 'warn' };
   }
   return { text: 'expired', level: 'danger' };
 }
@@ -264,9 +357,9 @@ export function BottomBar({ pumpStatus, lastBolus, settings, connected }: Pick<P
   const siteCountdown = settings.siteDisplay === 'countdown'
     ? getSiteCountdown(pumpStatus.lastSiteChange, settings.siteIntervalDays)
     : null;
-  const sensor = pumpStatus.cgmSessionStart ? getSensorCountdown(pumpStatus.cgmSessionStart) : null;
+  const sensor = pumpStatus.cgmSessionStart ? getSensorCountdown(pumpStatus.cgmSessionStart, settings.sensorDays) : null;
   const dataTime = pumpDataTime(pumpStatus);
-  const uploadLevel = dataTime ? getUploadLevel(dataTime) : 'ok';
+  const uploadLevel = dataTime ? getUploadLevel(dataTime, pumpStatus.uploadIntervalMinutes) : 'ok';
   // in a very narrow window, sensor and site make room unless they need attention
   const sensorNarrow = sensor?.level === 'ok' ? 'hide-very-narrow' : undefined;
   const siteNarrow = (siteCountdown?.level ?? 'ok') === 'ok' ? 'hide-very-narrow' : undefined;
@@ -313,7 +406,7 @@ export function BottomBar({ pumpStatus, lastBolus, settings, connected }: Pick<P
         {sensor && (
           <>
             <StatusItem className={sensorNarrow} label="Sensor" value={sensor.text} level={sensor.level}
-              title={pumpStatus.cgmSessionStart ? `Session started ${formatTimestampFull(pumpStatus.cgmSessionStart)} · 10 days + 12h grace` : undefined} />
+              title={pumpStatus.cgmSessionStart ? `Session started ${formatTimestampFull(pumpStatus.cgmSessionStart)} · ${settings.sensorDays} days + ${SENSOR_GRACE_HOURS}h grace` : undefined} />
             <Sep className={sensorNarrow} />
           </>
         )}
@@ -327,7 +420,7 @@ export function BottomBar({ pumpStatus, lastBolus, settings, connected }: Pick<P
         <Sep className={siteNarrow} />
         <StatusItem label="Pump data" value={dataTime ? getTimeSinceShort(dataTime) : '---'}
           level={uploadLevel}
-          title={dataTime ? `Pump data from ${formatTimestampFull(dataTime)} · uploads roughly hourly` : undefined} />
+          title={dataTime ? `Pump data from ${formatTimestampFull(dataTime)} · ${uploadCadenceText(pumpStatus.uploadIntervalMinutes, pumpStatus.uploadRhythmLearning)}` : undefined} />
       </div>
     </div>
   );

@@ -19,7 +19,8 @@ def create_cgm_provider(demo: bool, username: str = "", password: str = "", regi
     return DexcomCGMProvider(username, password, region)
 
 
-def create_pump_provider(demo: bool, email: str = "", password: str = "") -> PumpProvider:
+def create_pump_provider(demo: bool, email: str = "", password: str = "", **kwargs) -> PumpProvider:
+    """kwargs (region, session, on_session) go to TandemPumpProvider"""
     if demo:
         return DemoPumpProvider()
-    return TandemPumpProvider(email, password)
+    return TandemPumpProvider(email or None, password or None, **kwargs)

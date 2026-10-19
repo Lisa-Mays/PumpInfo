@@ -2,9 +2,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
+
+mod signin;
 
 const SHUTDOWN_URL: &str = "http://127.0.0.1:8765/shutdown";
 // uvicorn usually exits well inside a second after /shutdown
@@ -32,26 +36,112 @@ fn api_token(backend: tauri::State<'_, Backend>) -> String {
   backend.token.clone()
 }
 
+// the only pages the app opens in the browser: the policies, support, and
+// sugarmate's store listings and help. anything else is refused
+const LINKS: &[&str] = &[
+  "https://pumpdash.app/privacy",
+  "https://pumpdash.app/terms",
+  "https://pumpdash.app/support",
+  "https://apps.apple.com/app/id1111093108",
+  "https://play.google.com/store/apps/details?id=com.tandemdiabetes.sugarmate",
+  "https://help.sugarmate.io/collections/2658795-getting-started",
+];
+
+#[tauri::command]
+fn open_link(app: AppHandle, url: String) -> Result<(), String> {
+  if !LINKS.contains(&url.as_str()) {
+    return Err("That page is not one PumpDash opens.".into());
+  }
+  #[allow(deprecated)]
+  app.shell().open(url, None).map_err(|e| e.to_string())
+}
+
+const TRAY_ID: &str = "main";
+
+// minimize to tray (a setting in the ui): while on, minimizing hides the
+// window from the taskbar and the tray icon by the clock brings it back
+struct TrayMode(AtomicBool);
+
+#[tauri::command]
+fn set_minimize_to_tray(app: AppHandle, mode: tauri::State<'_, TrayMode>, enabled: bool) -> Result<(), String> {
+  mode.0.store(enabled, Ordering::SeqCst);
+  // the icon is only built the first time the setting is on
+  if enabled && app.tray_by_id(TRAY_ID).is_none() {
+    build_tray(&app).map_err(|e| e.to_string())?;
+  }
+  if let Some(tray) = app.tray_by_id(TRAY_ID) {
+    tray.set_visible(enabled).map_err(|e| e.to_string())?;
+  }
+  // turned off while hidden: without a taskbar button or tray icon the
+  // window would be unreachable
+  if !enabled {
+    if let Some(window) = app.get_webview_window("main") {
+      if !window.is_visible().unwrap_or(true) {
+        show_main(&app);
+      }
+    }
+  }
+  Ok(())
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+  let show = MenuItem::with_id(app, "show", "Show PumpDash", true, None::<&str>)?;
+  let quit = MenuItem::with_id(app, "quit", "Quit PumpDash", true, None::<&str>)?;
+  let menu = Menu::with_items(app, &[&show, &quit])?;
+  let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+    .tooltip("PumpDash")
+    .menu(&menu)
+    // left click restores the window; the menu is on right click
+    .show_menu_on_left_click(false)
+    .on_menu_event(|app, event| match event.id().as_ref() {
+      "show" => show_main(app),
+      // the exit handler below stops the backend
+      "quit" => app.exit(0),
+      _ => {}
+    })
+    .on_tray_icon_event(|tray, event| {
+      if let TrayIconEvent::Click {
+        button: MouseButton::Left,
+        button_state: MouseButtonState::Up,
+        ..
+      } = event
+      {
+        show_main(tray.app_handle());
+      }
+    });
+  if let Some(icon) = app.default_window_icon() {
+    tray = tray.icon(icon.clone());
+  }
+  tray.build(app)?;
+  Ok(())
+}
+
+// brings the window back from the tray, the taskbar or behind other windows
+fn show_main(app: &AppHandle) {
+  if let Some(window) = app.get_webview_window("main") {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let app = tauri::Builder::default()
     // first, so a second launch exits before it spawns a backend of its own;
-    // it brings the running window forward instead
+    // it brings the running window forward instead, from the tray if it's there
     .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-      if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-      }
+      show_main(app);
     }))
     .plugin(tauri_plugin_shell::init())
-    .invoke_handler(tauri::generate_handler![api_token])
+    .invoke_handler(tauri::generate_handler![api_token, set_minimize_to_tray, open_link, signin::tandem_sign_in])
     .manage(Backend {
       token: new_token(),
       child: Mutex::new(None),
       exited: Arc::new(AtomicBool::new(false)),
       stopping: Arc::new(AtomicBool::new(false)),
     })
+    .manage(TrayMode(AtomicBool::new(false)))
     .setup(|app| {
       let log_level = if cfg!(debug_assertions) {
         log::LevelFilter::Debug
@@ -66,10 +156,21 @@ pub fn run() {
       spawn_backend(app.handle());
       Ok(())
     })
-    .on_window_event(|window, event| {
-      if let tauri::WindowEvent::Destroyed = event {
+    .on_window_event(|window, event| match event {
+      // only the dashboard: the tandem sign-in window closes on its own
+      tauri::WindowEvent::Destroyed if window.label() == "main" => {
+        signin::close(window.app_handle());
         stop_backend(window.app_handle());
       }
+      // minimizing from the window bar, the taskbar or win+m all land here.
+      // hidden, the window has no taskbar button; the tray icon restores it
+      tauri::WindowEvent::Resized(_) if window.label() == "main" => {
+        let to_tray = window.app_handle().state::<TrayMode>().0.load(Ordering::SeqCst);
+        if to_tray && window.is_minimized().unwrap_or(false) {
+          let _ = window.hide();
+        }
+      }
+      _ => {}
     })
     .build(tauri::generate_context!())
     .expect("error while building tauri application");
@@ -91,7 +192,9 @@ fn spawn_backend(app: &AppHandle) {
     }
   };
   let state = app.state::<Backend>();
-  let (mut rx, child) = match cmd.env("PUMPDASH_TOKEN", &state.token).spawn() {
+  // the version rides along for the user agent tandem sees ("PumpDash/2.1.0")
+  let version = app.package_info().version.to_string();
+  let (mut rx, child) = match cmd.env("PUMPDASH_TOKEN", &state.token).env("PUMPDASH_VERSION", version).spawn() {
     Ok(spawned) => spawned,
     Err(e) => {
       log::warn!("Backend sidecar failed to start: {e}. Run the backend manually.");

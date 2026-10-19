@@ -3,7 +3,10 @@ import type { GlucoseReading, GlucoseRange, GlucoseZone, PumpStatus, ConnectionS
 import {
   getGlucoseColor, getGlucoseZone, getTrendColor, getTimeSinceShort, isReadingStale,
   isPumpDataStale, pumpDataTime, getBatteryLevel, getInsulinLevel, STATUS_COLORS, type StatusLevel,
+  ageTier, AGE_TIER_COLORS,
 } from '../utils/glucose';
+import { formatGlucose, type GlucoseUnits } from '../units';
+import { DemoChip } from './ui';
 import { UNKNOWN_ARROW, type ComputedTrend } from '../utils/trend';
 import { useTick } from '../hooks/useTick';
 
@@ -18,6 +21,10 @@ interface Props {
   /** a problem only the user can fix, e.g. a rejected sign-in */
   alert?: string | null;
   onExit: () => void;
+  units?: GlucoseUnits;
+  demo?: boolean;
+  /** when the pump reported the iob shown; its age colours it */
+  iobTime?: Date | null;
 }
 
 // out-of-range shown in words too, not by color alone
@@ -30,7 +37,7 @@ const ZONE_LABEL: Record<GlucoseZone, string | null> = {
  * pump essentials, nothing else. The background carries a soft glow in the
  * current state color — informative at 15 feet, never an alarm.
  */
-export function GlanceView({ reading, status, trend, summary, iob, pumpStatus, ranges, alert, onExit }: Props) {
+export function GlanceView({ reading, status, trend, summary, iob, pumpStatus, ranges, alert, onExit, units = 'mgdl', demo = false, iobTime = null }: Props) {
   useTick(15000);
   const [hintVisible, setHintVisible] = useState(true);
   const hintTimer = useRef<number | undefined>(undefined);
@@ -115,7 +122,7 @@ export function GlanceView({ reading, status, trend, summary, iob, pumpStatus, r
             opacity: dim ? 0.8 : 1,
           }}
         >
-          {reading ? reading.value : '---'}
+          {reading ? formatGlucose(reading.value, units) : '---'}
         </span>
         {reading && (
           <span className="leading-none" style={{ color: trendColor, fontSize: 'clamp(3rem, 18vh, 8rem)', opacity: dim ? 0.8 : 1 }}>
@@ -124,6 +131,7 @@ export function GlanceView({ reading, status, trend, summary, iob, pumpStatus, r
         )}
       </div>
 
+      {demo && <span className="relative" style={{ zIndex: 1 }}><DemoChip /></span>}
       {zoneLabel && (
         <span className="relative font-semibold tracking-wide" style={{ color: stateColor, fontSize: 'clamp(1rem, 3.5vh, 1.5rem)', zIndex: 1 }}>
           {zoneLabel}
@@ -144,8 +152,8 @@ export function GlanceView({ reading, status, trend, summary, iob, pumpStatus, r
 
       <div className="relative flex items-center gap-[3vw] mt-[4vh]" style={{ zIndex: 1, opacity: pumpStale ? 0.6 : 1 }}>
         {iob !== null && (
-          <span className="tabular-nums" style={{ color: pumpColor('ok'), fontSize: 'clamp(1.2rem, 5vh, 2.2rem)' }}
-            title={pumpStatus.iobEstimated ? 'Estimated between pump uploads' : undefined}>
+          <span className="tabular-nums" style={{ color: pumpStale ? 'var(--text-muted)' : AGE_TIER_COLORS[ageTier(iobTime)], fontSize: 'clamp(1.2rem, 5vh, 2.2rem)' }}
+            title={iobTime ? `The pump's own IOB, as of ${getTimeSinceShort(iobTime)}` : 'The pump\'s own IOB; report time unknown'}>
             <span style={{ color: 'var(--text-muted)' }}>IOB </span>{iob} U
           </span>
         )}
